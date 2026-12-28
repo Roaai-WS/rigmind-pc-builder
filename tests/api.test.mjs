@@ -105,7 +105,7 @@ test('recommend：默认参数、别名参数、预算夹取与缓存', async ()
   assert.equal(first.body.input.resolution, '1440p');
   assert.equal(first.body.feasible, true);
   assert.ok(first.body.plans.length >= 1 && first.body.plans.length <= 3);
-  assert.ok(first.body.meta.poolSize > 1000);
+  assert.ok(first.body.meta.poolSize >= 20 && first.body.meta.poolSize < 300, '边缘候选池应保持小规模');
   assert.ok(first.body.plans[0].itemIds.cpu);
   assert.ok(!('build' in first.body.plans[0]), 'API 不应返回完整配件对象');
 

@@ -202,21 +202,39 @@ function preferenceBonus(build, profileId, preference) {
   return 0;
 }
 
-/** 枚举候选池（按唯一配置去重） */
+/** 将候选插入「按比较器排序」的小容量 Top 列表（最差项在末尾） */
+function offerTop(bucket, item, compare, limit) {
+  const size = bucket.length;
+  if (size >= limit && compare(item, bucket[size - 1]) >= 0) return;
+  let lo = 0;
+  let hi = size;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (compare(bucket[mid], item) <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  bucket.splice(lo, 0, item);
+  if (bucket.length > limit) bucket.length = limit;
+}
+
+/**
+ * 枚举候选池（按唯一配置去重）
+ * 边缘函数 CPU 上限只有 100ms：不为全部 1~2 万种组合建对象/入 Map，
+ * 而是在扫描时只保留「预算内最优 / 甜点 / 省钱 / 临近预算 / 最便宜」几组 Top 候选。
+ */
 export function enumerateBuilds({ budget, profileId, preference, resolution, priceCap }) {
   const profile = getProfile(profileId);
   const targetResolution = normalizeResolution(resolution, profile.id);
-  // 可行预算只需枚举 ≤ 预算的配置；低于门槛时才扩大到预算附近。避免生成永远用不到的高价组合。
+  // 可行预算只需扫描 ≤ 预算的配置；低于门槛时才扩大到预算附近。
   const maxPoolPrice = priceCap ?? Math.max(Math.round(budget * 1.5), 5200);
   const gpuPool = PARTS.gpu.filter((gpu) => (profile.integratedOnly ? gpu.integrated : !gpu.integrated));
   const igpuCpuIds = new Set(
     PARTS.gpu.filter((gpu) => gpu.integrated).flatMap((gpu) => gpu.igpuFor || []),
   );
   const cpuPool = PARTS.cpu.filter((cpu) => !profile.integratedOnly || igpuCpuIds.has(cpu.id));
-  const pool = new Map();
   const supportCache = new Map();
 
-  // 预先拆分拟合分：与 SSD 无关的部分按「支撑组合」只算一次，7 款 SSD 复用；显著降低边缘 CPU 消耗
+  // 预先拆分拟合分：与 SSD 无关的部分按「支撑组合」只算一次，7 款 SSD 复用
   const weights = profile.weights;
   const ref = profile.ref;
   const ratioOf = (key, value) => Math.min(1.25, Math.max(0, value / (ref[key] || 1)));
@@ -240,6 +258,21 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
     }
     return result;
   };
+
+  // Top 候选桶：控制内存与排序开销，同时覆盖三档方案与门槛兜底
+  const cap92 = budget * 0.92;
+  const cap82 = budget * 0.82;
+  const nearCapGuess = Math.min(maxPoolPrice, Math.max(Math.round(budget * 2.4), 5200));
+  const LIMIT = {
+    rankBudget: 20, value92: 36, rank92: 16, value82: 28, rank82: 10, near: 24, cheap: 6,
+  };
+  const buckets = {
+    rankBudget: [], value92: [], rank92: [], value82: [], rank82: [], near: [], cheap: [],
+  };
+  const cmpRank = (a, b) => b.rank - a.rank || a.total - b.total || b.fit - a.fit;
+  const cmpCheap = (a, b) => a.total - b.total || b.rank - a.rank;
+  const cmpValue92 = (a, b) => b.value92 - a.value92 || a.total - b.total;
+  const cmpValue82 = (a, b) => b.value82 - a.value82 || a.total - b.total;
 
   for (const cpu of cpuPool) {
     const ramOptions = PARTS.ram.filter((ram) => cpu.ramTypes.includes(ram.type));
@@ -303,37 +336,92 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
           };
           const basePrice = cpu.price + support.mobo.price + gpu.price + ram.price + support.psu.price + support.cooler.price + support.case.price;
           if (basePrice + minSsdPrice > maxPoolPrice) continue;
-          const penalty = creatorPenalty !== null ? creatorPenalty + (ram.sticks < 2 ? 6 : 0) : balancePenalty(baseBuild, profile.id, targetResolution);
+          const rawPenalty = creatorPenalty !== null
+            ? creatorPenalty + (ram.sticks < 2 ? 6 : 0)
+            : balancePenalty(baseBuild, profile.id, targetResolution);
+          const penalty = Math.round(rawPenalty * 100) / 100;
           const bonusBase = preferenceBonus(baseBuild, profile.id, preference);
-          const prefix = `${cpu.id}|${support.mobo.id}|${gpu.id}|${ram.id}|`;
-          const suffix = `|${support.psu.id}|${support.cooler.id}|${support.case.id}`;
 
           for (const factor of ssdFactors) {
             const { ssd } = factor;
             const total = basePrice + factor.price;
             if (total > maxPoolPrice) break;
-            const key = prefix + ssd.id + suffix;
-            if (pool.has(key)) continue;
             const fit = Math.round((baseWeighted + factor.fitAdd) * 1000) / 10;
             const bonus = bonusBase + factor.bonusAdd;
-            const build = {
+            const rank = Math.round((fit + bonus - rawPenalty) * 100) / 100;
+            const withinBudget = total <= budget;
+            const within92 = total <= cap92;
+            const within82 = total <= cap82;
+            const withinNear = total <= nearCapGuess;
+
+            // 先做标量比较，只有可能进入 Top 桶的候选才创建对象，避免为上万个组合分配内存
+            let qualifies = buckets.cheap.length < LIMIT.cheap;
+            if (!qualifies) {
+              const lastCheap = buckets.cheap[buckets.cheap.length - 1];
+              qualifies = total < lastCheap.total || (total === lastCheap.total && rank > lastCheap.rank);
+            }
+            if (!qualifies && withinBudget) {
+              const last = buckets.rankBudget[LIMIT.rankBudget - 1];
+              qualifies = !last || rank > last.rank || (rank === last.rank && total < last.total);
+            }
+            if (!qualifies && within92) {
+              const v = rank - 28 * total / budget;
+              const lastV = buckets.value92[LIMIT.value92 - 1];
+              const lastR = buckets.rank92[LIMIT.rank92 - 1];
+              qualifies = !lastV || v > lastV.value92 || (v === lastV.value92 && total < lastV.total)
+                || !lastR || rank > lastR.rank || (rank === lastR.rank && total < lastR.total);
+            }
+            if (!qualifies && within82) {
+              const v = rank - 10 * total / budget;
+              const lastV = buckets.value82[LIMIT.value82 - 1];
+              const lastR = buckets.rank82[LIMIT.rank82 - 1];
+              qualifies = !lastV || v > lastV.value82 || (v === lastV.value82 && total < lastV.total)
+                || !lastR || rank > lastR.rank || (rank === lastR.rank && total < lastR.total);
+            }
+            if (!qualifies && withinNear) {
+              const lastN = buckets.near[LIMIT.near - 1];
+              qualifies = !lastN || rank > lastN.rank || (rank === lastN.rank && total < lastN.total);
+            }
+            if (!qualifies) continue;
+
+            const candidate = {
               cpu, mobo: support.mobo, gpu, ram, ssd, psu: support.psu, cooler: support.cooler, case: support.case,
+              total, fit, bonus, penalty, rank,
+              value92: within92 ? rank - 28 * total / budget : 0,
+              value82: within82 ? rank - 10 * total / budget : 0,
             };
-            pool.set(key, {
-              key,
-              build,
-              total,
-              fit,
-              bonus,
-              penalty: Math.round(penalty * 100) / 100,
-              rank: Math.round((fit + bonus - penalty) * 100) / 100,
-            });
+            offerTop(buckets.cheap, candidate, cmpCheap, LIMIT.cheap);
+            if (withinBudget) offerTop(buckets.rankBudget, candidate, cmpRank, LIMIT.rankBudget);
+            if (within92) {
+              offerTop(buckets.value92, candidate, cmpValue92, LIMIT.value92);
+              offerTop(buckets.rank92, candidate, cmpRank, LIMIT.rank92);
+            }
+            if (within82) {
+              offerTop(buckets.value82, candidate, cmpValue82, LIMIT.value82);
+              offerTop(buckets.rank82, candidate, cmpRank, LIMIT.rank82);
+            }
+            if (withinNear) offerTop(buckets.near, candidate, cmpRank, LIMIT.near);
           }
         }
       }
     }
   }
-  return [...pool.values()];
+
+  // 仅对入选候选生成 build 对象与唯一 key
+  const resultMap = new Map();
+  for (const bucket of Object.values(buckets)) {
+    for (const item of bucket) {
+      const build = {
+        cpu: item.cpu, mobo: item.mobo, gpu: item.gpu, ram: item.ram, ssd: item.ssd, psu: item.psu, cooler: item.cooler, case: item.case,
+      };
+      const key = buildKey(build);
+      if (resultMap.has(key)) continue;
+      resultMap.set(key, {
+        key, build, total: item.total, fit: item.fit, bonus: item.bonus, penalty: item.penalty, rank: item.rank,
+      });
+    }
+  }
+  return [...resultMap.values()];
 }
 
 /* ------------------------------------------------------------------ */
@@ -499,7 +587,7 @@ export function generatePlans(input = {}) {
       };
     }
     const nearCap = Math.max(budget * 2.4, cheapest.total * 1.4);
-    const near = pool.filter((entry) => entry.total <= nearCap).sort(byRank);
+    const near = pool.filter((entry) => entry.total <= nearCap).sort((a, b) => b.fit - a.fit || byRank(a, b));
     const chosen = [];
     const take = (entry) => {
       if (entry && chosen.length < 3 && !chosen.some((item) => item.key === entry.key)) chosen.push(entry);

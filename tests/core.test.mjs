@@ -34,11 +34,11 @@ const sample = () => resolveBuildFromIds(SAMPLE_IDS);
 
 test('硬件目录：数量、唯一 ID 与字段完整性', () => {
   const counts = catalogCounts();
-  assert.equal(counts.total, 82);
-  assert.equal(counts.cpu, 21);
-  assert.equal(counts.gpuDiscrete, 13);
-  assert.equal(counts.gpu, 16);
-  assert.equal(counts.mobo, 13);
+  assert.equal(counts.total, 243);
+  assert.equal(counts.cpu, 53);
+  assert.equal(counts.gpuDiscrete, 38);
+  assert.equal(counts.gpu, 48);
+  assert.equal(counts.mobo, 38);
   assert.equal(SNAPSHOT_DATE, '2026-12-28');
   assert.equal(CATEGORIES.length, 8);
   assert.equal(PART_INDEX.size, counts.total);
@@ -53,6 +53,43 @@ test('硬件目录：数量、唯一 ID 与字段完整性', () => {
       assert.ok(Array.isArray(part.tags));
       assert.ok(specChips(key, part).length >= 3, `${part.id} 缺少规格标签`);
       assert.equal(getPart(key, part.id)?.id, part.id);
+    }
+  }
+});
+
+test('硬件目录：每个 CPU 都有可用主板/散热，内存被同类型主板支持，核显映射一一对应', () => {
+  for (const cpu of PARTS.cpu) {
+    for (const ramType of cpu.ramTypes) {
+      const boards = PARTS.mobo.filter((mobo) => mobo.socket === cpu.socket && mobo.ramType === ramType);
+      assert.ok(boards.length > 0, `${cpu.id} 缺少 ${ramType} 主板`);
+      for (const ram of PARTS.ram.filter((item) => item.type === ramType)) {
+        assert.ok(
+          boards.some((mobo) => mobo.ramSlots >= ram.sticks && mobo.maxMemory >= ram.capacity),
+          `${cpu.id} 没有任何 ${ramType} 主板能容纳 ${ram.id}`,
+        );
+      }
+    }
+    assert.ok(
+      PARTS.cooler.some((cooler) => (
+        cooler.sockets.includes(cpu.socket) && cooler.tdp >= cpu.peak && (!cooler.stockOnly || cpu.coolerIncluded)
+      )),
+      `${cpu.id} 缺少可用散热器`,
+    );
+  }
+  const igpuOwner = new Map();
+  for (const gpu of PARTS.gpu.filter((item) => item.integrated)) {
+    assert.ok(Array.isArray(gpu.igpuFor) && gpu.igpuFor.length > 0, `${gpu.id} 缺少 igpuFor`);
+    for (const cpuId of gpu.igpuFor) {
+      assert.ok(getPart('cpu', cpuId), `${gpu.id} 引用了不存在的 CPU: ${cpuId}`);
+      assert.ok(!igpuOwner.has(cpuId), `${cpuId} 同时对应多个核显`);
+      igpuOwner.set(cpuId, gpu.id);
+    }
+  }
+  for (const cpu of PARTS.cpu) {
+    if (cpu.displayOnlyIgpu || cpu.igpuLabel) {
+      assert.ok(igpuOwner.has(cpu.id), `${cpu.id} 标注了核显但目录缺少对应核显条目`);
+    } else {
+      assert.ok(!igpuOwner.has(cpu.id), `${cpu.id} 无核显却出现在 igpuFor 中`);
     }
   }
 });
@@ -307,7 +344,7 @@ test('方案描述、换件评估与候选过滤', () => {
   assert.equal(desc.view.mode, 'native');
 
   const candidates = listSwapCandidates(build, 'gpu');
-  assert.equal(candidates.length, 13, '7500F 无核显，显卡候选应只含 13 款独显');
+  assert.equal(candidates.length, 38, '7500F 无核显，显卡候选应只含 38 款独显');
   const officeBuild = resolveBuildFromIds({
     cpu: 'cpu-r7-8700g', mobo: 'mobo-maxsun-b650m-terminator', gpu: 'gpu-igpu-780m',
     ram: 'ram-kingston-32g-ddr5-6000-c36', ssd: 'ssd-zhitai-tiplus7100-1tb',

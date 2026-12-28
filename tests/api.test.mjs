@@ -70,8 +70,8 @@ test('health：参考价模式、目录计数、CORS 与无密钥泄露', async 
   assert.equal(body.pricing.mode, 'reference');
   assert.equal(body.pricing.liveEnabled, false);
   assert.equal(body.pricing.platforms, 6);
-  assert.equal(body.counts.cpu, 21);
-  assert.equal(body.counts.gpuDiscrete, 13);
+  assert.equal(body.counts.cpu, 53);
+  assert.equal(body.counts.gpuDiscrete, 38);
   assert.ok(body.endpoints.includes('POST /api/recommend'));
   assert.ok(!JSON.stringify(body).includes('PRICE_API_KEY'));
 });
@@ -92,8 +92,8 @@ test('catalog：目录与性能目标元数据', async () => {
   assert.equal(body.meta.snapshotDate, '2026-12-28');
   assert.equal(body.categories.length, 8);
   assert.equal(body.profiles.length, 6);
-  assert.equal(body.parts.cpu.length, 21);
-  assert.equal(body.parts.gpu.length, 16);
+  assert.equal(body.parts.cpu.length, 53);
+  assert.equal(body.parts.gpu.length, 48);
 });
 
 test('recommend：默认参数、别名参数、预算夹取与缓存', async () => {

@@ -71,14 +71,6 @@ export function resolveBuildFromIds(source) {
 /* 枚举与支撑配件选择                                                  */
 /* ------------------------------------------------------------------ */
 
-function casesFor(mobo, gpu, cooler) {
-  return PARTS.case.filter((pcCase) => (
-    pcCase.formFactors.includes(mobo.formFactor)
-    && (gpu.integrated || pcCase.maxGpuLen >= gpu.length)
-    && (cooler.radiator > 0 ? pcCase.maxRad >= cooler.radiator : pcCase.maxCoolerHeight >= cooler.height)
-  ));
-}
-
 function plusCoolerScore(cpu, cooler) {
   const isAio = cooler.radiator > 0;
   if (cpu.peak >= 180) {
@@ -97,59 +89,87 @@ function plusCaseScore(pcCase) {
     + (pcCase.formFactors.includes('ATX') ? 4 : 0) - pcCase.price * 0.01;
 }
 
-/** 在给定 CPU / 主板 / 显卡下，选出散热、机箱、电源的支撑组合 */
-function chooseSupport(cpu, mobo, gpu, policy) {
-  const validCoolers = PARTS.cooler.filter((cooler) => (
-    cooler.sockets.includes(cpu.socket)
-    && cooler.tdp >= cpu.peak
-    && (!cooler.stockOnly || cpu.coolerIncluded)
-    && casesFor(mobo, gpu, cooler).length > 0
-  ));
-  if (!validCoolers.length) return null;
+/* 支撑配件预排序：避免在每次 chooseSupport 里重复 filter / sort */
+const COOLERS_BY_PRICE = [...PARTS.cooler].sort((a, b) => a.price - b.price || a.noise - b.noise);
+const CASES_BY_PRICE = [...PARTS.case].sort((a, b) => a.price - b.price || b.airflow - a.airflow);
+const CASES_BY_PLUS = [...PARTS.case].sort((a, b) => plusCaseScore(b) - plusCaseScore(a) || a.price - b.price);
+const PSUS_BY_POWER = [...PARTS.psu].sort((a, b) => a.wattage - b.wattage || a.price - b.price);
+const PSUS_BY_PRICE = [...PARTS.psu].sort((a, b) => a.price - b.price || b.wattage - a.wattage);
+const PLUS_COOLER_ORDER = new Map();
 
+function plusCoolersForPeak(peak) {
+  let order = PLUS_COOLER_ORDER.get(peak);
+  if (!order) {
+    order = [...PARTS.cooler].sort((a, b) => plusCoolerScore({ peak }, b) - plusCoolerScore({ peak }, a) || a.price - b.price);
+    PLUS_COOLER_ORDER.set(peak, order);
+  }
+  return order;
+}
+
+/** 在给定 CPU / 主板 / 显卡下，选出散热、机箱、电源的支撑组合（纯函数，按属性缓存） */
+function computeSupport(cpu, mobo, gpu, policy) {
   const reqPsu = requiredPsuWattage({ cpu, gpu });
-  const validPsus = PARTS.psu.filter((psu) => (
-    psu.wattage >= reqPsu && (gpu.tdp < 300 || psu.atx3)
-  ));
-  if (!validPsus.length) return null;
-
-  let cooler;
-  let pcCase;
+  const needAtx3 = gpu.tdp >= 300;
+  let psu = null;
   if (policy === 'smart') {
-    const sortedCoolers = [...validCoolers].sort((a, b) => a.price - b.price || a.noise - b.noise);
-    for (const candidate of sortedCoolers) {
-      const cases = casesFor(mobo, gpu, candidate)
-        .sort((a, b) => a.price - b.price || b.airflow - a.airflow);
-      if (cases.length) {
-        cooler = candidate;
-        pcCase = cases[0];
+    for (const candidate of PSUS_BY_POWER) {
+      if (candidate.wattage >= reqPsu && (!needAtx3 || candidate.atx3)) {
+        psu = candidate;
         break;
       }
     }
   } else {
-    const sortedCoolers = [...validCoolers].sort((a, b) => plusCoolerScore(cpu, b) - plusCoolerScore(cpu, a) || a.price - b.price);
-    for (const candidate of sortedCoolers) {
-      const cases = casesFor(mobo, gpu, candidate)
-        .sort((a, b) => plusCaseScore(b) - plusCaseScore(a) || a.price - b.price);
-      if (cases.length) {
-        cooler = candidate;
-        pcCase = cases[0];
+    const upgradedMin = Math.min(1200, reqPsu + 100);
+    for (const candidate of PSUS_BY_PRICE) {
+      if (candidate.wattage >= upgradedMin && (!needAtx3 || candidate.atx3)) {
+        psu = candidate;
         break;
       }
     }
+    if (!psu) {
+      for (const candidate of PSUS_BY_PRICE) {
+        if (candidate.wattage >= reqPsu && (!needAtx3 || candidate.atx3)) {
+          psu = candidate;
+          break;
+        }
+      }
+    }
   }
-  if (!cooler || !pcCase) return null;
+  if (!psu) return null;
 
-  let psu;
-  if (policy === 'smart') {
-    psu = [...validPsus].sort((a, b) => a.wattage - b.wattage || a.price - b.price)[0];
-  } else {
-    const upgraded = validPsus.filter((item) => item.wattage >= Math.min(1200, reqPsu + 100));
-    const pool = upgraded.length ? upgraded : validPsus;
-    psu = [...pool].sort((a, b) => a.price - b.price || b.wattage - a.wattage)[0];
+  const coolerOrder = policy === 'smart' ? COOLERS_BY_PRICE : plusCoolersForPeak(cpu.peak);
+  const caseOrder = policy === 'smart' ? CASES_BY_PRICE : CASES_BY_PLUS;
+  let cooler = null;
+  let pcCase = null;
+  for (const candidate of coolerOrder) {
+    if (!candidate.sockets.includes(cpu.socket)) continue;
+    if (candidate.tdp < cpu.peak) continue;
+    if (candidate.stockOnly && !cpu.coolerIncluded) continue;
+    for (const chassis of caseOrder) {
+      if (!chassis.formFactors.includes(mobo.formFactor)) continue;
+      if (!gpu.integrated && chassis.maxGpuLen < gpu.length) continue;
+      if (candidate.radiator > 0 ? chassis.maxRad < candidate.radiator : chassis.maxCoolerHeight < candidate.height) continue;
+      cooler = candidate;
+      pcCase = chassis;
+      break;
+    }
+    if (cooler) break;
   }
-
+  if (!cooler) return null;
   return { mobo, cooler, case: pcCase, psu };
+}
+
+/* 支撑组合只与 (cpu, mobo, gpu, policy) 有关，跨请求复用同一份缓存 */
+const SUPPORT_CACHE = new Map();
+
+function chooseSupport(cpu, mobo, gpu, policy) {
+  const key = `${cpu.id}|${mobo.id}|${gpu.id}|${policy}`;
+  let support = SUPPORT_CACHE.get(key);
+  if (support === undefined) {
+    support = computeSupport(cpu, mobo, gpu, policy);
+    SUPPORT_CACHE.set(key, support);
+  }
+  return support;
 }
 
 /**
@@ -218,9 +238,100 @@ function offerTop(bucket, item, compare, limit) {
 }
 
 /**
+ * 内存 + 固态组合包：同一内存类型下把 ram × ssd 合并为 (price, fitAdd, bonusAdd, singleChannel)。
+ * 只保留帕累托前沿——价格更低、拟合更高、加成更高且不增加单通道惩罚的组合才会留下，
+ * 被支配的组合在任何预算 / 方案桶里都不可能胜出。
+ */
+const MEMORY_BUNDLE_CACHE = new Map();
+
+function buildMemoryBundles(profile, preference, ramType) {
+  const cacheKey = `${profile.id}|${preference}|${ramType}`;
+  let cached = MEMORY_BUNDLE_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const { weights, ref } = profile;
+  const clampRatio = (value, limit) => Math.min(1.25, Math.max(0, value / (limit || 1)));
+  const wRam = weights.ramIndex || 0;
+  const wSsdScore = weights.ssdScore || 0;
+  const wSsdCap = weights.ssdCapacity || 0;
+  const round3 = (value) => Math.round(value * 1000) / 1000;
+
+  const ssdFactors = PARTS.ssd.map((ssd) => ({
+    ssd,
+    price: ssd.price,
+    fitAdd: round3(
+      wSsdScore * clampRatio(ssd.score, ref.ssdScore)
+      + wSsdCap * clampRatio(ssd.capacity, ref.ssdCapacity),
+    ),
+    bonusAdd: preference === 'upgrade' && ssd.iface === 'PCIe 5.0' ? 0.3 : 0,
+  }));
+
+  const list = [];
+  for (const ram of PARTS.ram) {
+    if (ram.type !== ramType) continue;
+    const ramFit = round3(wRam * clampRatio(ramIndex(ram), ref.ramIndex));
+    const singleChannel = ram.sticks < 2;
+    for (const factor of ssdFactors) {
+      list.push({
+        ram,
+        ssd: factor.ssd,
+        price: ram.price + factor.price,
+        fitAdd: ramFit + factor.fitAdd,
+        bonusAdd: factor.bonusAdd,
+        singleChannel,
+      });
+    }
+  }
+  list.sort((a, b) => (
+    a.price - b.price
+    || b.fitAdd - a.fitAdd
+    || b.bonusAdd - a.bonusAdd
+    || (a.singleChannel - b.singleChannel)
+  ));
+
+  // 帕累托前沿：A 支配 B 当且仅当 A 不贵于 B，且拟合 / 加成不差、单通道惩罚不重
+  const frontier = [];
+  for (const candidate of list) {
+    let dominated = false;
+    for (const kept of frontier) {
+      if (kept.price <= candidate.price
+        && kept.fitAdd >= candidate.fitAdd - 1e-9
+        && kept.bonusAdd >= candidate.bonusAdd - 1e-9
+        && (!kept.singleChannel || candidate.singleChannel)) {
+        dominated = true;
+        break;
+      }
+    }
+    if (!dominated) frontier.push(candidate);
+  }
+  MEMORY_BUNDLE_CACHE.set(cacheKey, frontier);
+  return frontier;
+}
+
+/** 按主板插槽 / 容量上限裁剪后的组合包（同样跨请求缓存） */
+const MEMORY_MOBO_CACHE = new Map();
+
+function memoryBundlesForMobo(profile, preference, ramType, mobo) {
+  const cacheKey = `${profile.id}|${preference}|${ramType}|${mobo.id}`;
+  let list = MEMORY_MOBO_CACHE.get(cacheKey);
+  if (!list) {
+    list = buildMemoryBundles(profile, preference, ramType).filter((bundle) => (
+      bundle.ram.sticks <= mobo.ramSlots && bundle.ram.capacity <= mobo.maxMemory
+    ));
+    MEMORY_MOBO_CACHE.set(cacheKey, list);
+  }
+  return list;
+}
+
+// 支撑配件（电源 + 散热 + 机箱）的最低可能花费，用于在调用 chooseSupport 前做安全剪枝
+const MIN_SUPPORT_PRICE = PSUS_BY_PRICE[0].price + COOLERS_BY_PRICE[0].price + CASES_BY_PRICE[0].price;
+
+/**
  * 枚举候选池（按唯一配置去重）
- * 边缘函数 CPU 上限只有 100ms：不为全部 1~2 万种组合建对象/入 Map，
- * 而是在扫描时只保留「预算内最优 / 甜点 / 省钱 / 临近预算 / 最便宜」几组 Top 候选。
+ * 边缘函数 CPU 上限只有 100ms：不穷举全部组合，而是在扫描时
+ * 1) 用「内存 + 固态」帕累托组合包把内层循环缩小约一个数量级；
+ * 2) 支撑配件选择预排序并缓存；
+ * 3) 只保留「预算内最优 / 甜点 / 省钱 / 临近预算 / 最便宜」几组 Top 候选。
  */
 export function enumerateBuilds({ budget, profileId, preference, resolution, priceCap }) {
   const profile = getProfile(profileId);
@@ -232,36 +343,35 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
     PARTS.gpu.filter((gpu) => gpu.integrated).flatMap((gpu) => gpu.igpuFor || []),
   );
   const cpuPool = PARTS.cpu.filter((cpu) => !profile.integratedOnly || igpuCpuIds.has(cpu.id));
-  const supportCache = new Map();
 
-  // 预先拆分拟合分：与 SSD 无关的部分按「支撑组合」只算一次，7 款 SSD 复用
   const weights = profile.weights;
   const ref = profile.ref;
-  const ratioOf = (key, value) => Math.min(1.25, Math.max(0, value / (ref[key] || 1)));
-  const nonSsdWeights = Object.entries(weights).filter(([key]) => key !== 'ssdScore' && key !== 'ssdCapacity');
-  const wSsd = weights.ssdScore || 0;
-  const wCap = weights.ssdCapacity || 0;
-  const ssdFactors = PARTS.ssd.map((ssd) => ({
-    ssd,
-    price: ssd.price,
-    fitAdd: wSsd * ratioOf('ssdScore', ssd.score) + wCap * ratioOf('ssdCapacity', ssd.capacity),
-    bonusAdd: preference === 'upgrade' && ssd.iface === 'PCIe 5.0' ? 0.3 : 0,
-  })).sort((a, b) => a.price - b.price);
-  const minSsdPrice = ssdFactors[0]?.price || 0;
   const ratioCache = new Map();
   const getRatio = (key, value) => {
     const cacheKey = `${key}:${value}`;
     let result = ratioCache.get(cacheKey);
     if (result === undefined) {
-      result = ratioOf(key, value);
+      result = Math.min(1.25, Math.max(0, value / (ref[key] || 1)));
       ratioCache.set(cacheKey, result);
     }
     return result;
   };
 
+  // 显卡按目标拟合权重预计算，循环内只做加法
+  const gpuWeightedById = new Map();
+  for (const gpu of gpuPool) {
+    const gpuWeighted = (weights.gpuTs || 0) * getRatio('gpuTs', gpu.ts)
+      + (weights.gpuRt || 0) * getRatio('gpuRt', gpu.rt || 0)
+      + (weights.vram || 0) * getRatio('vram', gpu.vram || 0);
+    gpuWeightedById.set(gpu.id, gpuWeighted);
+  }
+  const twoStickRam = { sticks: 2 };
+
   // Top 候选桶：控制内存与排序开销，同时覆盖三档方案与门槛兜底
   const cap92 = budget * 0.92;
   const cap82 = budget * 0.82;
+  const inv28 = 28 / budget;
+  const inv10 = 10 / budget;
   const nearCapGuess = Math.min(maxPoolPrice, Math.max(Math.round(budget * 2.4), 5200));
   const LIMIT = {
     rankBudget: 20, value92: 36, rank92: 16, value82: 28, rank82: 10, near: 24, cheap: 6,
@@ -275,120 +385,123 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
   const cmpValue82 = (a, b) => b.value82 - a.value82 || a.total - b.total;
 
   for (const cpu of cpuPool) {
-    const ramOptions = PARTS.ram.filter((ram) => cpu.ramTypes.includes(ram.type));
-    for (const ram of ramOptions) {
+    const cpuWeighted = (weights.cpuGaming || 0) * getRatio('cpuGaming', cpu.game)
+      + (weights.cpuSingle || 0) * getRatio('cpuSingle', cpu.cb1)
+      + (weights.cpuMulti || 0) * getRatio('cpuMulti', cpu.cbM);
+
+    for (const ramType of cpu.ramTypes) {
       const mobos = PARTS.mobo.filter((mobo) => (
         mobo.socket === cpu.socket
-        && mobo.ramType === ram.type
+        && mobo.ramType === ramType
         && cpu.ramTypes.includes(mobo.ramType)
-        && mobo.ramSlots >= ram.sticks
-        && mobo.maxMemory >= ram.capacity
         && !(cpu.peak >= 130 && mobo.vrmTier < 2)
       ));
       if (!mobos.length) continue;
 
-      const smartMobo = [...mobos].sort((a, b) => a.price - b.price || b.vrmTier - a.vrmTier)[0];
-      const plusMobos = mobos.filter((mobo) => mobo.wifi && mobo.ramSlots >= 4)
-        .sort((a, b) => a.price - b.price || b.vrmTier - a.vrmTier);
-      const plusMobo = plusMobos[0] || [...mobos].sort((a, b) => b.vrmTier - a.vrmTier || a.price - b.price)[0];
+      let smartMobo = mobos[0];
+      for (const mobo of mobos) {
+        if (mobo.price < smartMobo.price || (mobo.price === smartMobo.price && mobo.vrmTier > smartMobo.vrmTier)) {
+          smartMobo = mobo;
+        }
+      }
+      let plusMobo = null;
+      for (const mobo of mobos) {
+        if (!mobo.wifi || mobo.ramSlots < 4) continue;
+        if (!plusMobo || mobo.price < plusMobo.price || (mobo.price === plusMobo.price && mobo.vrmTier > plusMobo.vrmTier)) {
+          plusMobo = mobo;
+        }
+      }
+      if (!plusMobo) {
+        for (const mobo of mobos) {
+          if (!plusMobo || mobo.vrmTier > plusMobo.vrmTier || (mobo.vrmTier === plusMobo.vrmTier && mobo.price < plusMobo.price)) {
+            plusMobo = mobo;
+          }
+        }
+      }
 
       const gpuOptions = gpuPool.filter((gpu) => (
         !gpu.integrated || (gpu.igpuFor || []).includes(cpu.id)
       ));
 
-      const cpuSingleRatio = getRatio('cpuSingle', cpu.cb1);
-      const cpuMultiRatio = getRatio('cpuMulti', cpu.cbM);
-      const cpuGamingRatio = getRatio('cpuGaming', cpu.game);
-      const memRatio = getRatio('ramIndex', ramIndex(ram));
-
       for (const gpu of gpuOptions) {
-        const gpuTsRatio = getRatio('gpuTs', gpu.ts);
-        const gpuRtRatio = getRatio('gpuRt', gpu.rt || 0);
-        const vramRatio = getRatio('vram', gpu.vram || 0);
-        const metricRatios = {
-          cpuGaming: cpuGamingRatio,
-          cpuSingle: cpuSingleRatio,
-          cpuMulti: cpuMultiRatio,
-          gpuTs: gpuTsRatio,
-          gpuRt: gpuRtRatio,
-          vram: vramRatio,
-          ramIndex: memRatio,
-        };
-        let baseWeighted = 0;
-        for (const [key, weight] of nonSsdWeights) baseWeighted += weight * (metricRatios[key] || 0);
+        const baseWeighted = cpuWeighted + (gpuWeightedById.get(gpu.id) || 0);
         const expectedMulti = gpu.integrated ? 0 : 12000 * Math.pow(Math.max(0.5, gpu.ts / 13800), 0.6);
         const creatorPenalty = profile.id === 'creator'
           ? Math.max(0, expectedMulti * 0.85 - cpu.cbM) / 1000 * 2.5
           : null;
 
         for (const policy of ['smart', 'plus']) {
-          const moboForPolicy = policy === 'smart' ? smartMobo : plusMobo;
-          const cacheKey = `${cpu.id}|${moboForPolicy.id}|${gpu.id}|${policy}`;
-          let support = supportCache.get(cacheKey);
-          if (support === undefined) {
-            support = chooseSupport(cpu, moboForPolicy, gpu, policy);
-            supportCache.set(cacheKey, support);
-          }
+          const mobo = policy === 'smart' ? smartMobo : plusMobo;
+          const bundles = memoryBundlesForMobo(profile, preference, ramType, mobo);
+          if (!bundles.length) continue;
+          // 用全局最低支撑价先做一次安全剪枝，避免为必然超预算的显卡计算支撑组合
+          if (cpu.price + mobo.price + gpu.price + MIN_SUPPORT_PRICE + bundles[0].price > maxPoolPrice) continue;
+          const support = chooseSupport(cpu, mobo, gpu, policy);
           if (!support) continue;
 
+          const basePrice = cpu.price + mobo.price + gpu.price
+            + support.psu.price + support.cooler.price + support.case.price;
+          if (basePrice + bundles[0].price > maxPoolPrice) continue;
+
           const baseBuild = {
-            cpu, mobo: support.mobo, gpu, ram, ssd: null, psu: support.psu, cooler: support.cooler, case: support.case,
+            cpu, mobo, gpu, ram: twoStickRam, psu: support.psu, cooler: support.cooler, case: support.case,
           };
-          const basePrice = cpu.price + support.mobo.price + gpu.price + ram.price + support.psu.price + support.cooler.price + support.case.price;
-          if (basePrice + minSsdPrice > maxPoolPrice) continue;
-          const rawPenalty = creatorPenalty !== null
-            ? creatorPenalty + (ram.sticks < 2 ? 6 : 0)
+          const penaltyBase = creatorPenalty !== null
+            ? creatorPenalty
             : balancePenalty(baseBuild, profile.id, targetResolution);
-          const penalty = Math.round(rawPenalty * 100) / 100;
           const bonusBase = preferenceBonus(baseBuild, profile.id, preference);
 
-          for (const factor of ssdFactors) {
-            const { ssd } = factor;
-            const total = basePrice + factor.price;
+          for (let b = 0; b < bundles.length; b += 1) {
+            const bundle = bundles[b];
+            const total = basePrice + bundle.price;
             if (total > maxPoolPrice) break;
-            const fit = Math.round((baseWeighted + factor.fitAdd) * 1000) / 10;
-            const bonus = bonusBase + factor.bonusAdd;
-            const rank = Math.round((fit + bonus - rawPenalty) * 100) / 100;
+            const fitRaw = (baseWeighted + bundle.fitAdd) * 100;
+            const rawPenalty = penaltyBase + (bundle.singleChannel ? 6 : 0);
+            const rawRank = fitRaw + bonusBase + bundle.bonusAdd - rawPenalty;
             const withinBudget = total <= budget;
             const within92 = total <= cap92;
             const within82 = total <= cap82;
             const withinNear = total <= nearCapGuess;
 
-            // 先做标量比较，只有可能进入 Top 桶的候选才创建对象，避免为上万个组合分配内存
+            // 先做标量比较，只有可能进入 Top 桶的候选才创建对象
             let qualifies = buckets.cheap.length < LIMIT.cheap;
             if (!qualifies) {
               const lastCheap = buckets.cheap[buckets.cheap.length - 1];
-              qualifies = total < lastCheap.total || (total === lastCheap.total && rank > lastCheap.rank);
+              qualifies = total < lastCheap.total || (total === lastCheap.total && rawRank > lastCheap.rank);
             }
             if (!qualifies && withinBudget) {
               const last = buckets.rankBudget[LIMIT.rankBudget - 1];
-              qualifies = !last || rank > last.rank || (rank === last.rank && total < last.total);
+              qualifies = !last || rawRank > last.rank || (rawRank === last.rank && total < last.total);
             }
             if (!qualifies && within92) {
-              const v = rank - 28 * total / budget;
+              const v = rawRank - total * inv28;
               const lastV = buckets.value92[LIMIT.value92 - 1];
               const lastR = buckets.rank92[LIMIT.rank92 - 1];
               qualifies = !lastV || v > lastV.value92 || (v === lastV.value92 && total < lastV.total)
-                || !lastR || rank > lastR.rank || (rank === lastR.rank && total < lastR.total);
+                || !lastR || rawRank > lastR.rank || (rawRank === lastR.rank && total < lastR.total);
             }
             if (!qualifies && within82) {
-              const v = rank - 10 * total / budget;
+              const v = rawRank - total * inv10;
               const lastV = buckets.value82[LIMIT.value82 - 1];
               const lastR = buckets.rank82[LIMIT.rank82 - 1];
               qualifies = !lastV || v > lastV.value82 || (v === lastV.value82 && total < lastV.total)
-                || !lastR || rank > lastR.rank || (rank === lastR.rank && total < lastR.total);
+                || !lastR || rawRank > lastR.rank || (rawRank === lastR.rank && total < lastR.total);
             }
             if (!qualifies && withinNear) {
               const lastN = buckets.near[LIMIT.near - 1];
-              qualifies = !lastN || rank > lastN.rank || (rank === lastN.rank && total < lastN.total);
+              qualifies = !lastN || rawRank > lastN.rank || (rawRank === lastN.rank && total < lastN.total);
             }
             if (!qualifies) continue;
 
             const candidate = {
-              cpu, mobo: support.mobo, gpu, ram, ssd, psu: support.psu, cooler: support.cooler, case: support.case,
-              total, fit, bonus, penalty, rank,
-              value92: within92 ? rank - 28 * total / budget : 0,
-              value82: within82 ? rank - 10 * total / budget : 0,
+              cpu, mobo, gpu, ram: bundle.ram, ssd: bundle.ssd, psu: support.psu, cooler: support.cooler, case: support.case,
+              total,
+              fit: Math.round(fitRaw * 10) / 10,
+              bonus: bonusBase + bundle.bonusAdd,
+              penalty: Math.round(rawPenalty * 100) / 100,
+              rank: Math.round(rawRank * 100) / 100,
+              value92: within92 ? rawRank - total * inv28 : 0,
+              value82: within82 ? rawRank - total * inv10 : 0,
             };
             offerTop(buckets.cheap, candidate, cmpCheap, LIMIT.cheap);
             if (withinBudget) offerTop(buckets.rankBudget, candidate, cmpRank, LIMIT.rankBudget);

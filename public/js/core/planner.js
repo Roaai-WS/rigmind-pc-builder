@@ -1,0 +1,512 @@
+/**
+ * 一键装机规划器
+ * 1) 枚举 CPU × 内存 × 显卡 × 支撑平台（smart / plus 两档） × SSD；
+ * 2) 用兼容性规则保证每套方案 8/8 通过；
+ * 3) 依据目标拟合分、预算上限与装机偏好挑出 3 套差异化方案。
+ * 纯计算、无运行时依赖，浏览器和 ESA 边缘函数共用。
+ */
+import { PARTS, CATEGORY_KEYS, getPart } from './catalog.js';
+import {
+  BUDGET_MIN, BUDGET_MAX, DEFAULT_INPUT, getProfile, normalizePreference,
+  normalizeResolution, getDefaultView, resolutionMeta, PROFILE_LIST,
+} from './profiles.js';
+import { requiredPsuWattage, checkBuildCompat } from './compat.js';
+import { computeFit, fitVerdict, simulateBenchmark } from './benchmark.js';
+
+const PLAN_META = {
+  max: { name: '满血推荐', badge: '首选推荐', tagline: '预算内，把目标性能拉满' },
+  sweet: { name: '甜点均衡', badge: '均衡之选', tagline: '少花一点，核心体验不掉档' },
+  saver: { name: '省钱轻装', badge: '省钱之选', tagline: '收紧预算，把核心性能留住' },
+};
+
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+
+/* ------------------------------------------------------------------ */
+/* 单套配置工具                                                        */
+/* ------------------------------------------------------------------ */
+
+export function buildTotal(build) {
+  return CATEGORY_KEYS.reduce((sum, key) => sum + (build[key]?.price || 0), 0);
+}
+
+export function buildIdString(build) {
+  return CATEGORY_KEYS.map((key) => build[key].id).join(',');
+}
+
+export function buildItemIds(build) {
+  const out = {};
+  for (const key of CATEGORY_KEYS) out[key] = build[key].id;
+  return out;
+}
+
+export function buildKey(build) {
+  return buildIdString(build);
+}
+
+/** 从 {cpu:'...', ...} 或 CSV 字符串解析为配件对象；无效返回 null */
+export function resolveBuildFromIds(source) {
+  if (!source) return null;
+  if (typeof source === 'object' && !Array.isArray(source)) {
+    const build = {};
+    for (const key of CATEGORY_KEYS) {
+      const part = getPart(key, source[key]);
+      if (!part) return null;
+      build[key] = part;
+    }
+    return build;
+  }
+  const ids = Array.isArray(source) ? source : String(source).split(',');
+  if (ids.length !== CATEGORY_KEYS.length) return null;
+  const build = {};
+  for (let i = 0; i < CATEGORY_KEYS.length; i += 1) {
+    const key = CATEGORY_KEYS[i];
+    const part = getPart(key, String(ids[i] || '').trim());
+    if (!part) return null;
+    build[key] = part;
+  }
+  return build;
+}
+
+/* ------------------------------------------------------------------ */
+/* 枚举与支撑配件选择                                                  */
+/* ------------------------------------------------------------------ */
+
+function casesFor(mobo, gpu, cooler) {
+  return PARTS.case.filter((pcCase) => (
+    pcCase.formFactors.includes(mobo.formFactor)
+    && (gpu.integrated || pcCase.maxGpuLen >= gpu.length)
+    && (cooler.radiator > 0 ? pcCase.maxRad >= cooler.radiator : pcCase.maxCoolerHeight >= cooler.height)
+  ));
+}
+
+function plusCoolerScore(cpu, cooler) {
+  const isAio = cooler.radiator > 0;
+  if (cpu.peak >= 180) {
+    return (isAio ? 1000 : 0) + (cooler.radiator === 360 ? 200 : 0) + cooler.tdp * 0.2 - cooler.price * 0.05 - cooler.noise * 2;
+  }
+  if (cpu.peak >= 140) {
+    if (cooler.type.includes('双塔')) return 500 + (40 - cooler.noise) * 10 + cooler.tdp * 0.5 - cooler.price * 0.2;
+    if (isAio) return 300 + cooler.tdp * 0.5 - cooler.price * 0.3;
+    return cooler.tdp * 0.5 - cooler.price * 0.3;
+  }
+  return (40 - cooler.noise) * 20 - cooler.price * 0.25 + cooler.tdp * 0.1;
+}
+
+function plusCaseScore(pcCase) {
+  return pcCase.airflow * 10 + pcCase.includedFans * 2
+    + (pcCase.formFactors.includes('ATX') ? 4 : 0) - pcCase.price * 0.01;
+}
+
+/** 在给定 CPU / 主板 / 显卡下，选出散热、机箱、电源的支撑组合 */
+function chooseSupport(cpu, mobo, gpu, policy) {
+  const validCoolers = PARTS.cooler.filter((cooler) => (
+    cooler.sockets.includes(cpu.socket)
+    && cooler.tdp >= cpu.peak
+    && (!cooler.stockOnly || cpu.coolerIncluded)
+    && casesFor(mobo, gpu, cooler).length > 0
+  ));
+  if (!validCoolers.length) return null;
+
+  const reqPsu = requiredPsuWattage({ cpu, gpu });
+  const validPsus = PARTS.psu.filter((psu) => (
+    psu.wattage >= reqPsu && (gpu.tdp < 300 || psu.atx3)
+  ));
+  if (!validPsus.length) return null;
+
+  let cooler;
+  let pcCase;
+  if (policy === 'smart') {
+    const sortedCoolers = [...validCoolers].sort((a, b) => a.price - b.price || a.noise - b.noise);
+    for (const candidate of sortedCoolers) {
+      const cases = casesFor(mobo, gpu, candidate)
+        .sort((a, b) => a.price - b.price || b.airflow - a.airflow);
+      if (cases.length) {
+        cooler = candidate;
+        pcCase = cases[0];
+        break;
+      }
+    }
+  } else {
+    const sortedCoolers = [...validCoolers].sort((a, b) => plusCoolerScore(cpu, b) - plusCoolerScore(cpu, a) || a.price - b.price);
+    for (const candidate of sortedCoolers) {
+      const cases = casesFor(mobo, gpu, candidate)
+        .sort((a, b) => plusCaseScore(b) - plusCaseScore(a) || a.price - b.price);
+      if (cases.length) {
+        cooler = candidate;
+        pcCase = cases[0];
+        break;
+      }
+    }
+  }
+  if (!cooler || !pcCase) return null;
+
+  let psu;
+  if (policy === 'smart') {
+    psu = [...validPsus].sort((a, b) => a.wattage - b.wattage || a.price - b.price)[0];
+  } else {
+    const upgraded = validPsus.filter((item) => item.wattage >= Math.min(1200, reqPsu + 100));
+    const pool = upgraded.length ? upgraded : validPsus;
+    psu = [...pool].sort((a, b) => a.price - b.price || b.wattage - a.wattage)[0];
+  }
+
+  return { mobo, cooler, case: pcCase, psu };
+}
+
+/**
+ * 「木桶」平衡惩罚：运行在排序分上，不改变展示的目标拟合分。
+ * 防止预算极限时把旗舰显卡和入门 CPU / 入门主板硬凑在一起。
+ */
+function balancePenalty(build, profileId, resolution) {
+  const { cpu, gpu, ram } = build;
+  if (profileId === 'office' || gpu.integrated) return 0;
+  const gpuRel = Math.max(0.5, gpu.ts / 13800);
+  // 单条内存 = 单通道，会明显拖累独显游戏帧率，只建议在极低预算时出现
+  const singleChannelPenalty = ram.sticks < 2 ? 6 : 0;
+
+  if (profileId === 'creator') {
+    const expectedMulti = 12000 * Math.pow(gpuRel, 0.6);
+    return singleChannelPenalty + Math.max(0, expectedMulti * 0.85 - cpu.cbM) / 1000 * 2.5;
+  }
+
+  const table = {
+    esports: { '1080p': [72, 18], '1440p': [72, 15], '4k': [72, 14] },
+    aaa2k: { '1080p': [72, 18], '1440p': [72, 16], '4k': [70, 13] },
+    aaa4k: { '1080p': [72, 18], '1440p': [72, 16], '4k': [70, 13] },
+    balanced: { '1080p': [72, 17], '1440p': [72, 15], '4k': [70, 13] },
+  };
+  const row = table[profileId] || table.aaa2k;
+  const [base, slope] = row[resolution] || row['1440p'];
+  const ideal = base + slope * Math.pow(gpuRel, 0.7);
+  return singleChannelPenalty + Math.max(0, ideal * 0.92 - cpu.game);
+}
+
+function preferenceBonus(build, profileId, preference) {
+  const { cpu, mobo, psu, cooler, case: pcCase, ssd } = build;
+  if (preference === 'upgrade') {
+    let bonus = 0;
+    if (cpu.socket === 'AM5' || cpu.socket === 'LGA1851') bonus += 1.5;
+    if (mobo.ramSlots >= 4 && mobo.wifi) bonus += 1.0;
+    if (psu.wattage - requiredPsuWattage(build) >= 100) bonus += 0.8;
+    if (pcCase.formFactors.includes('ATX')) bonus += 0.7;
+    if (ssd.iface === 'PCIe 5.0') bonus += 0.3;
+    return bonus;
+  }
+  if (preference === 'balanced') {
+    let bonus = 0;
+    if (cooler.noise <= 32) bonus += 0.8;
+    if (mobo.wifi) bonus += 0.6;
+    if (psu.wattage - requiredPsuWattage(build) >= 100) bonus += 0.4;
+    if (pcCase.includedFans >= 2) bonus += 0.4;
+    return bonus;
+  }
+  return 0;
+}
+
+/** 枚举候选池（按唯一配置去重） */
+export function enumerateBuilds({ budget, profileId, preference, resolution }) {
+  const profile = getProfile(profileId);
+  const targetResolution = normalizeResolution(resolution, profile.id);
+  const maxPoolPrice = Math.max(budget * 2.2, 6000);
+  const gpuPool = PARTS.gpu.filter((gpu) => (profile.integratedOnly ? gpu.integrated : !gpu.integrated));
+  const igpuCpuIds = new Set(
+    PARTS.gpu.filter((gpu) => gpu.integrated).flatMap((gpu) => gpu.igpuFor || []),
+  );
+  const cpuPool = PARTS.cpu.filter((cpu) => !profile.integratedOnly || igpuCpuIds.has(cpu.id));
+  const pool = new Map();
+  const supportCache = new Map();
+
+  for (const cpu of cpuPool) {
+    const ramOptions = PARTS.ram.filter((ram) => cpu.ramTypes.includes(ram.type));
+    for (const ram of ramOptions) {
+      const mobos = PARTS.mobo.filter((mobo) => (
+        mobo.socket === cpu.socket
+        && mobo.ramType === ram.type
+        && cpu.ramTypes.includes(mobo.ramType)
+        && mobo.ramSlots >= ram.sticks
+        && mobo.maxMemory >= ram.capacity
+        && !(cpu.peak >= 130 && mobo.vrmTier < 2)
+      ));
+      if (!mobos.length) continue;
+
+      const smartMobo = [...mobos].sort((a, b) => a.price - b.price || b.vrmTier - a.vrmTier)[0];
+      const plusMobos = mobos.filter((mobo) => mobo.wifi && mobo.ramSlots >= 4)
+        .sort((a, b) => a.price - b.price || b.vrmTier - a.vrmTier);
+      const plusMobo = plusMobos[0] || [...mobos].sort((a, b) => b.vrmTier - a.vrmTier || a.price - b.price)[0];
+
+      const gpuOptions = gpuPool.filter((gpu) => (
+        !gpu.integrated || (gpu.igpuFor || []).includes(cpu.id)
+      ));
+
+      for (const gpu of gpuOptions) {
+        for (const policy of ['smart', 'plus']) {
+          const moboForPolicy = policy === 'smart' ? smartMobo : plusMobo;
+          const cacheKey = `${cpu.id}|${moboForPolicy.id}|${gpu.id}|${policy}`;
+          let support = supportCache.get(cacheKey);
+          if (support === undefined) {
+            support = chooseSupport(cpu, moboForPolicy, gpu, policy);
+            supportCache.set(cacheKey, support);
+          }
+          if (!support) continue;
+          for (const ssd of PARTS.ssd) {
+            const build = {
+              cpu, mobo: support.mobo, gpu, ram, ssd, psu: support.psu, cooler: support.cooler, case: support.case,
+            };
+            const key = buildKey(build);
+            if (pool.has(key)) continue;
+            const total = buildTotal(build);
+            if (total > maxPoolPrice) continue;
+            const fit = computeFit(build, profile.id);
+            const bonus = preferenceBonus(build, profile.id, preference);
+            const penalty = balancePenalty(build, profile.id, targetResolution);
+            pool.set(key, {
+              key,
+              build,
+              total,
+              fit,
+              bonus,
+              penalty: Math.round(penalty * 100) / 100,
+              rank: Math.round((fit + bonus - penalty) * 100) / 100,
+            });
+          }
+        }
+      }
+    }
+  }
+  return [...pool.values()];
+}
+
+/* ------------------------------------------------------------------ */
+/* 方案描述（API 与前端共用）                                          */
+/* ------------------------------------------------------------------ */
+
+function buildAdviceLine(build, sim, context) {
+  const { cpu, gpu, mobo, ram, ssd, psu } = build;
+  const { profile, preference, resolution, overBudget } = context;
+  if (profile.id === 'office' && gpu.integrated) {
+    return `采用 ${cpu.name} 核显方案，无独立显卡，${ram.capacity}GB 内存 + ${ssd.capacityLabel} 固态，功耗与噪音更易控制。`;
+  }
+  if (preference === 'upgrade' && (cpu.socket === 'AM5' || cpu.socket === 'LGA1851')) {
+    return `${cpu.socket} 新平台 + ${mobo.ramSlots} 槽主板 + ${psu.wattage}W 电源（余量 ${sim.summary.psuHeadroom}W），为后续升级留出空间。`;
+  }
+  if (ram.sticks < 2) {
+    return `${ram.capacity}GB 单通道内存会限制部分游戏帧率，建议后续再加装一条同规格内存组成双通道。`;
+  }
+  if (profile.id === 'creator') {
+    return `${cpu.cores} 核处理器 + ${ram.capacity}GB 内存 + ${ssd.capacityLabel} 固态，4K 视频导出约 ${sim.productivity.videoExportMin} 分钟。`;
+  }
+  if (overBudget) {
+    return `当前总价已超出预算，电源余量 ${sim.summary.psuHeadroom}W；可换回更便宜的配件，或提高预算解锁这一档性能。`;
+  }
+  if (sim.bottleneck.tone === 'warn' || sim.bottleneck.tone === 'ok') {
+    return `${sim.bottleneck.advice} 电源余量 ${sim.summary.psuHeadroom}W。`;
+  }
+  const resShort = resolutionMeta(resolution).short;
+  return `在 ${resShort} 分辨率下${sim.bottleneck.label}，电源余量 ${sim.summary.psuHeadroom}W，整机功耗约 ${sim.summary.corePeak}W。`;
+}
+
+/**
+ * 描述一套配置：总价、目标拟合、关键指标与点评
+ * @param {object} build 8 大件对象
+ * @param {object} context { budget, profileId, resolution, preference, totalOverride, overBudget }
+ */
+export function describeBuild(build, context = {}) {
+  const budget = Number(context.budget) || DEFAULT_INPUT.budget;
+  const profile = getProfile(context.profileId);
+  const preference = normalizePreference(context.preference);
+  const resolution = normalizeResolution(context.resolution, profile.id);
+  const view = getDefaultView(profile.id, resolution);
+  const total = context.totalOverride !== undefined ? Number(context.totalOverride) : buildTotal(build);
+  const overBudget = context.overBudget !== undefined ? Boolean(context.overBudget) : total > budget;
+
+  const sim = simulateBenchmark(build, {
+    profileId: profile.id,
+    resolution: view.resolution,
+    mode: view.mode,
+    rt: view.rt,
+  });
+  const diff = budget - total;
+  const budgetPct = budget > 0 ? Math.round((total / budget) * 100) : 0;
+
+  const fitLine = sim.fitScore >= 100
+    ? `核心组合超越「${profile.name}」参考线（${sim.fitScore}%），RIG 综合分 ${sim.rigScore.toLocaleString('en-US')}。`
+    : sim.fitScore >= 88
+      ? `核心组合达到「${profile.name}」目标（${sim.fitScore}%），RIG 综合分 ${sim.rigScore.toLocaleString('en-US')}。`
+      : sim.fitScore >= 75
+        ? `核心组合接近「${profile.name}」目标（${sim.fitScore}%），RIG 综合分 ${sim.rigScore.toLocaleString('en-US')}。`
+        : `距离「${profile.name}」目标仍有差距（${sim.fitScore}%），可提高预算或降低性能目标。`;
+
+  const budgetLine = diff >= 0
+    ? `总价 ¥${total.toLocaleString('en-US')}，占预算 ${budgetPct}%，还结余 ¥${diff.toLocaleString('en-US')}。`
+    : `总价 ¥${total.toLocaleString('en-US')}，占预算 ${budgetPct}%，超出预算 ¥${Math.abs(diff).toLocaleString('en-US')}。`;
+
+  const adviceLine = buildAdviceLine(build, sim, { profile, preference, resolution, overBudget });
+
+  return {
+    build,
+    itemIds: buildItemIds(build),
+    profileId: profile.id,
+    resolution,
+    view,
+    total,
+    overBudget,
+    budget,
+    diff,
+    budgetPct,
+    fitScore: sim.fitScore,
+    fit: fitVerdict(sim.fitScore),
+    targetMet: sim.targetMet,
+    rigScore: sim.rigScore,
+    keyMetric: sim.keyMetric,
+    summary: sim.summary,
+    insights: [fitLine, budgetLine, adviceLine],
+    sim,
+  };
+}
+
+function serializePlan(entry, planKey, baseContext) {
+  const meta = PLAN_META[planKey];
+  const desc = describeBuild(entry.build, {
+    ...baseContext,
+    totalOverride: entry.total,
+    overBudget: entry.total > baseContext.budget,
+  });
+  const over = desc.overBudget;
+  const badge = over
+    ? (planKey === 'max' ? '最接近方案' : planKey === 'sweet' ? '省钱备选' : '门槛方案')
+    : meta.badge;
+  return {
+    key: planKey,
+    name: meta.name,
+    badge,
+    tagline: meta.tagline,
+    total: desc.total,
+    overBudget: over,
+    itemIds: desc.itemIds,
+    fitPct: desc.fitScore,
+    fitLabel: desc.fit.label,
+    targetMet: desc.targetMet,
+    rigScore: desc.rigScore,
+    keyMetric: desc.keyMetric,
+    summary: {
+      avgAaa: desc.summary.avgAaa,
+      avgEsports: desc.summary.avgEsports,
+      corePeak: desc.summary.corePeak,
+      requiredPsu: desc.summary.requiredPsu,
+      psuHeadroom: desc.summary.psuHeadroom,
+    },
+    insights: desc.insights,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 方案选择                                                            */
+/* ------------------------------------------------------------------ */
+
+const byRank = (a, b) => b.rank - a.rank || a.total - b.total || a.fit - b.fit;
+const valueScore = (entry, budget, coef) => entry.rank - coef * (entry.total / budget);
+
+/**
+ * 生成 3 套方案
+ * @param {object} input { budget, profileId, resolution, preference }
+ */
+export function generatePlans(input = {}) {
+  const budget = clamp(Math.round(Number(input.budget) || DEFAULT_INPUT.budget), BUDGET_MIN, BUDGET_MAX);
+  const profile = getProfile(input.profileId);
+  const preference = normalizePreference(input.preference);
+  const resolution = normalizeResolution(input.resolution, profile.id);
+  const safeInput = { budget, profileId: profile.id, resolution, preference };
+
+  const pool = enumerateBuilds({ budget, profileId: profile.id, preference, resolution });
+  const feasible = pool.filter((entry) => entry.total <= budget).sort(byRank);
+
+  const context = { budget, profileId: profile.id, resolution, preference };
+
+  if (!feasible.length) {
+    // 预算不足：给出门槛价与预算附近最接近目标的方案
+    const cheapest = [...pool].sort((a, b) => a.total - b.total || b.rank - a.rank)[0];
+    if (!cheapest) {
+      return {
+        feasible: false, input: safeInput, poolSize: pool.length, minRequired: null, plans: [],
+      };
+    }
+    const nearCap = Math.max(budget * 2.4, cheapest.total * 1.4);
+    const near = pool.filter((entry) => entry.total <= nearCap).sort(byRank);
+    const chosen = [];
+    const take = (entry) => {
+      if (entry && chosen.length < 3 && !chosen.some((item) => item.key === entry.key)) chosen.push(entry);
+    };
+    take(near[0] || cheapest);
+    const second = [...(near.length ? near : pool)]
+      .filter((entry) => entry.key !== chosen[0]?.key && entry.total < chosen[0].total)
+      .sort((a, b) => valueScore(b, nearCap, 24) - valueScore(a, nearCap, 24) || a.total - b.total);
+    take(second[0]);
+    const third = [...pool]
+      .filter((entry) => !chosen.some((item) => item.key === entry.key))
+      .sort((a, b) => a.total - b.total || b.rank - a.rank);
+    take(third[0]);
+
+    const keys = ['max', 'sweet', 'saver'];
+    const plans = chosen.map((entry, index) => serializePlan(entry, keys[index], context));
+    return {
+      feasible: false, input: safeInput, poolSize: pool.length, minRequired: cheapest.total, plans,
+    };
+  }
+
+  const chosen = [];
+  const has = (entry) => chosen.some((item) => item.entry.key === entry.key);
+
+  // 方案 A：满血推荐 —— 预算内综合拟合（含偏好加成、木桶惩罚）最高
+  const first = feasible[0];
+  chosen.push({ entry: first, key: 'max' });
+
+  // 方案 B：甜点均衡 —— 预算 ≤92%、价格低于 A，拟合 ≥A 的 82%，取「性能 - 花费」最优值
+  const sweetBase = feasible.filter((entry) => (
+    !has(entry) && entry.total <= Math.min(budget * 0.92, first.total - 1)
+  ));
+  let secondPool = sweetBase.filter((entry) => entry.fit >= first.fit * 0.82 && entry.total >= first.total * 0.70);
+  if (!secondPool.length) secondPool = sweetBase.filter((entry) => entry.fit >= first.fit * 0.82);
+  if (!secondPool.length) secondPool = sweetBase.filter((entry) => entry.total >= first.total * 0.70);
+  if (!secondPool.length) secondPool = sweetBase;
+  const second = [...secondPool]
+    .sort((a, b) => valueScore(b, budget, 28) - valueScore(a, budget, 28) || a.total - b.total)[0] || null;
+  if (second) chosen.push({ entry: second, key: 'sweet' });
+
+  // 方案 C：省钱轻装 —— 预算 ≤82%、价格严格低于 B，兼顾核心性能的最省钱选择
+  const saverCap = Math.min(budget * 0.82, (second ? second.total : first.total) - 1);
+  const saverPool = feasible.filter((entry) => !has(entry) && entry.total <= saverCap);
+  const third = [...saverPool]
+    .sort((a, b) => valueScore(b, budget, 10) - valueScore(a, budget, 10) || byRank(a, b))[0] || null;
+  if (third) chosen.push({ entry: third, key: 'saver' });
+
+  const plans = chosen.map(({ entry, key }) => serializePlan(entry, key, context));
+  return {
+    feasible: true,
+    input: safeInput,
+    poolSize: pool.length,
+    minRequired: plans.length ? Math.min(...plans.map((plan) => plan.total)) : null,
+    plans,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 换件评估                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 评估把 build 中 category 替换为 candidate 后的兼容性与性能变化
+ * @returns {{ build: object, compat: object, desc: object }}
+ */
+export function evaluateSwap(build, category, candidate, context = {}) {
+  const nextBuild = { ...build, [category]: candidate };
+  const compat = checkBuildCompat(nextBuild);
+  const desc = describeBuild(nextBuild, context);
+  return { build: nextBuild, compat, desc };
+}
+
+/** 某类别的可换件列表：显卡类别只保留独显，以及集成在当前 CPU 上的核显 */
+export function listSwapCandidates(build, category) {
+  if (category !== 'gpu') return [...PARTS[category]];
+  return PARTS.gpu.filter((gpu) => !gpu.integrated || (gpu.igpuFor || []).includes(build.cpu.id));
+}
+
+export { PROFILE_LIST };

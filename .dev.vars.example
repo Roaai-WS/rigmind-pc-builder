@@ -1,0 +1,5 @@
+# 复制本文件为 .dev.vars 后可本地联调实时比价（.dev.vars 已被 .gitignore 忽略，请勿提交真实密钥）
+# 在阿里云 ESA 控制台的「函数变量」中配置同名变量并重新部署版本即可在线上生效。
+PRICE_API_URL=https://your-price-aggregator.example.com/query
+PRICE_API_KEY=replace-with-your-token
+PRICE_API_TIMEOUT_MS=6500

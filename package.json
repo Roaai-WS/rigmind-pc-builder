@@ -1,0 +1,15 @@
+{
+  "name": "rigmind-pc-builder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "机算局 RIGMIND：一键配电脑、兼容性校验、模拟跑分与六平台比价（阿里云 ESA 函数和 Pages）",
+  "scripts": {
+    "dev": "node scripts/dev-server.mjs",
+    "test": "node --test tests/core.test.mjs tests/api.test.mjs",
+    "verify": "node scripts/verify.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

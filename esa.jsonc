@@ -1,0 +1,14 @@
+{
+  "name": "rigmind-pc-builder",
+  "description": "机算局 RIGMIND：一键配电脑、模拟跑分与六平台比价",
+  "entry": "./functions/index.js",
+  "installCommand": "",
+  "buildCommand": "",
+  "assets": {
+    "directory": "./public",
+    "notFoundStrategy": "singlePageApplication"
+  },
+  "dev": {
+    "port": 8787
+  }
+}

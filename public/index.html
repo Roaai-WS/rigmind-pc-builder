@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>机算局 RIGMIND — 一键配电脑 · 模拟跑分 · 六平台比价</title>
+  <meta name="description" content="输入预算与想要的性能，一键生成三套兼容的电脑配置单；自动校验兼容性、模拟游戏帧率与跑分，并对比京东、天猫、拼多多、淘宝、苏宁、抖音六大平台价格。">
+  <meta name="theme-color" content="#11130f">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2311130f'/%3E%3Cpath d='M18 46V18h14c7 0 12 4.5 12 11 0 4.6-2.4 8.2-6.6 9.8L46 46h-9l-6.8-6.4H26V46z' fill='%23c9f24d'/%3E%3Crect x='26' y='24' width='8' height='4' rx='2' fill='%2311130f'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#builder">跳到装机台</a>
+
+  <!-- SVG 图标库：全部内联，无外部资源依赖 -->
+  <svg class="svg-sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+      <symbol id="i-board" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><rect x="7" y="6" width="6" height="6" rx="1"/><path d="M16 6h1.5M16 9h1.5M7 15h10M7 18h5"/><circle cx="16.8" cy="15.5" r="1.2"/></symbol>
+      <symbol id="i-gpu" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2"/><circle cx="9" cy="12" r="2.8"/><circle cx="9" cy="12" r="0.8" fill="currentColor" stroke="none"/><path d="M5.2 17v3M8.6 17v3M12 17v3M19.5 10h2v4h-2"/></symbol>
+      <symbol id="i-ram" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="10" rx="1.5"/><path d="M6.5 10v4M10 10v4M14 10v4M17.5 10v4M5.2 17v2.5M9.5 17v2.5M14.5 17v2.5M18.8 17v2.5"/></symbol>
+      <symbol id="i-ssd" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><circle cx="12" cy="7.2" r="1" fill="currentColor" stroke="none"/><path d="M8.5 12h7M8.5 15.5h4.5M16.2 18h.01"/></symbol>
+      <symbol id="i-psu" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="8.5" cy="12" r="3"/><circle cx="8.5" cy="12" r="0.8" fill="currentColor" stroke="none"/><path d="M14 9.5h4M14 12h4M14 14.5h4"/></symbol>
+      <symbol id="i-cooler" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="2.1"/><path d="M12 9.9c-1.2-2.6.2-4.6 2.2-4.6 1 1.8.4 3.6-2.2 4.6zM14.1 12c2.6-1.2 4.6.2 4.6 2.2-1.8 1-3.6.4-4.6-2.2zM12 14.1c1.2 2.6-.2 4.6-2.2 4.6-1-1.8-.4-3.6 2.2-4.6zM9.9 12c-2.6 1.2-4.6-.2-4.6-2.2 1.8-1 3.6-.4 4.6 2.2z"/></symbol>
+      <symbol id="i-case" viewBox="0 0 24 24"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M5 8h14M5 11.5h14M8 5.2h.01M10.2 5.2h.01"/><circle cx="14.5" cy="15.8" r="2"/><path d="M9 15.2v1.2M9 17.4h.01"/></symbol>
+      <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+      <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17L17 7M8 7h9v9"/></symbol>
+      <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 6.8"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6.4"/><path d="M20 5v6h-6"/></symbol>
+      <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.3 10.8l7.4-4.4M8.3 13.2l7.4 4.4"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 8V3.5h10V8"/><rect x="3.5" y="8" width="17" height="9" rx="2"/><path d="M7 14h10v6.5H7zM17 11h.01"/></symbol>
+      <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4"/></symbol>
+      <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M10.5 3l1.7 5.6 5.8 1.7-5.8 1.7-1.7 5.6-1.7-5.6L3 10.3l5.8-1.7z"/><path d="M19 3.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z"/></symbol>
+      <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9l5 3-5 3z"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 4.7-9 4.7-9-4.7z"/><path d="M3 12.2l9 4.7 9-4.7M3 16.5l9 4.7 9-4.7"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16.5H6.5A2.5 2.5 0 0 0 4 22z"/><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M8 7.5h8M8 11h5"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 2L5 13.2h6L10.5 22 19 10.8h-6z"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.8l7.2 2.8v6.1c0 4.3-2.9 7.4-7.2 9.5-4.3-2.1-7.2-5.2-7.2-9.5V5.6z"/><path d="M8.8 12l2.2 2.2 4.3-4.5"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><circle cx="12" cy="7.8" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2V12l3.3 2"/></symbol>
+      <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4.2 17.5a8.5 8.5 0 1 1 15.6 0"/><path d="M12 13.5l4-4.3"/><circle cx="12" cy="14" r="1.7"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7l-5 5 5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/></symbol>
+      <symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H18a2 2 0 0 1 2 2v1"/><rect x="3" y="7.5" width="18" height="12" rx="2.5"/><path d="M16 13.5h3"/><circle cx="15.5" cy="13.5" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20 13.3L13.3 20a2 2 0 0 1-2.8 0L3.5 13V3.5H13l7 7a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.5"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16M8 16l3.5-4 3 2.5L20 8"/></symbol>
+    </defs>
+  </svg>
+
+  <!-- 顶部导航 -->
+  <header class="topbar" id="top">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="机算局 RIGMIND 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="#11130f"/><path d="M10.5 25.5V10.5h7.3c3.7 0 6.3 2.3 6.3 5.6 0 2.4-1.3 4.2-3.5 5l3.9 4.4h-4.8l-3.5-3.8h-1.2v3.8z" fill="#c9f24d"/><rect x="15.2" y="14" width="4.8" height="2.4" rx="1.2" fill="#11130f"/></svg>
+        </span>
+        <span class="brand-text"><strong>机算局</strong><small>RIGMIND</small></span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#builder" class="is-active">装机台</a>
+        <a href="#workspace">方案与跑分</a>
+        <button type="button" data-action="open-data">数据口径</button>
+      </nav>
+      <div class="topbar-right">
+        <span class="mode-pill" id="mode-pill" data-mode="reference" title="当前价格模式">
+          <i aria-hidden="true"></i><span id="mode-pill-text">参考价快照</span>
+        </span>
+        <button class="btn btn-dark btn-sm topbar-data-btn" type="button" data-action="open-data">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg><span>数据口径</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero + 配置输入台 -->
+    <section class="hero" id="builder" aria-labelledby="hero-title">
+      <div class="hero-grid-bg" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span> ALIYUN ESA EDGE · PC BUILD ENGINE</div>
+          <h1 id="hero-title">把预算，<br>变成一台<span class="hl">刚刚好</span><br>的电脑。</h1>
+          <p class="hero-lead">输入预算和想要的性能，一次得到三套兼容方案。每个配件自动校验、模拟跑分，并摊开六平台价格——不为用不到的性能买单，也不在兼容性上翻车。</p>
+          <div class="spec-strip" aria-label="硬件目录概览">
+            <div><strong id="stat-cpu">21</strong><span>款处理器</span></div>
+            <div><strong id="stat-gpu">13</strong><span>款独立显卡</span></div>
+            <div><strong>6</strong><span>大电商平台</span></div>
+            <div><strong>8/8</strong><span>项兼容校验</span></div>
+          </div>
+          <ol class="hero-steps" aria-label="使用流程">
+            <li><span>01</span><div><strong>说预算与目标</strong><p>预算、分辨率、性能档位与偏好</p></div></li>
+            <li><span>02</span><div><strong>算方案与跑分</strong><p>兼容性、帧率、生产力一次推演</p></div></li>
+            <li><span>03</span><div><strong>逐件比价后下单</strong><p>展开六平台报价，跳转实时核价</p></div></li>
+          </ol>
+        </div>
+
+        <div class="builder-card" id="builder-card">
+          <div class="builder-top">
+            <div>
+              <span class="console-label">BUILD CONSOLE · 01</span>
+              <h2>告诉我你的预算和目标</h2>
+            </div>
+            <button class="icon-btn ghost-dark" type="button" data-action="reset" aria-label="恢复默认参数" title="恢复默认参数">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
+            </button>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <label for="budget-input">整机预算</label>
+              <span>含主机八大件，不含显示器与外设</span>
+            </div>
+            <div class="budget-row">
+              <div class="budget-display">
+                <span class="currency">¥</span>
+                <input id="budget-input" type="number" inputmode="numeric" min="2000" max="40000" step="500" value="8000" aria-label="整机预算（元）">
+                <span class="unit">CNY</span>
+              </div>
+              <div class="budget-presets" id="budget-presets" role="group" aria-label="常用预算">
+                <button type="button" data-action="set-budget" data-value="4000">4,000</button>
+                <button type="button" data-action="set-budget" data-value="6000">6,000</button>
+                <button type="button" data-action="set-budget" data-value="8000">8,000</button>
+                <button type="button" data-action="set-budget" data-value="12000">12,000</button>
+                <button type="button" data-action="set-budget" data-value="20000">20,000</button>
+              </div>
+            </div>
+            <input type="range" id="budget-range" class="range" min="2000" max="40000" step="500" value="8000" aria-label="拖动调整预算">
+            <div class="range-meta"><span>¥2,000</span><span id="budget-hint">2K 高画质主流档</span><span>¥40,000</span></div>
+          </div>
+
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label" id="profile-label">想要的性能</span>
+              <span id="profile-hint">目标：2K 高画质 60 FPS+</span>
+            </div>
+            <div class="profile-grid" id="profile-grid" role="radiogroup" aria-labelledby="profile-label"></div>
+          </div>
+
+          <div class="field field-split">
+            <div>
+              <div class="field-label">目标分辨率</div>
+              <div class="seg seg-dark" id="res-seg" role="radiogroup" aria-label="目标分辨率"></div>
+            </div>
+            <div>
+              <div class="field-label">装机偏好</div>
+              <div class="seg seg-dark" id="pref-seg" role="radiogroup" aria-label="装机偏好"></div>
+            </div>
+          </div>
+
+          <button class="cta-btn" id="generate-btn" type="button" data-action="generate">
+            <span class="cta-label">一键生成装机方案</span>
+            <span class="cta-icon" aria-hidden="true"><svg class="icon"><use href="#i-arrow-right"></use></svg></span>
+          </button>
+          <div class="builder-foot">
+            <span><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg>自动兼容校验</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg>秒级模拟跑分</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-tag"></use></svg>六平台比价</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 结果工作台 -->
+    <section class="workspace" id="workspace" aria-labelledby="workspace-title">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow dark"><span class="eyebrow-num">02</span> YOUR BUILDS</div>
+            <h2 id="workspace-title">三套方案，各有答案。</h2>
+          </div>
+          <div class="context-pill" id="result-context">预算 ¥8,000 · 2K 3A 高画质 · 2K</div>
+        </div>
+
+        <div id="price-banner" class="price-banner-slot"></div>
+        <div id="budget-alert" class="budget-alert-slot"></div>
+        <div id="plan-grid" class="plan-grid" aria-live="polite">
+          <div class="plan-skeleton"></div>
+          <div class="plan-skeleton"></div>
+          <div class="plan-skeleton"></div>
+        </div>
+
+        <div class="result-layout">
+          <aside id="result-aside" class="result-aside" aria-label="方案摘要与操作">
+            <div class="card aside-card"><div class="card-loading">正在汇总方案...</div></div>
+          </aside>
+          <div class="result-main">
+            <section id="config-card" class="card config-card" aria-label="配置清单">
+              <div class="card-loading">正在校验兼容性并整理配置单...</div>
+            </section>
+            <section id="bench-card" class="card bench-card" aria-label="模拟跑分台">
+              <div class="card-loading dark">正在推演帧率与跑分...</div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 数据口径摘要 -->
+    <section class="principles" aria-label="设计原则">
+      <div class="container">
+        <div class="principles-head">
+          <div class="eyebrow dark"><span class="eyebrow-num">03</span> HOW IT WORKS</div>
+          <h2>不是拍脑袋报价，<br>每一步都有依据。</h2>
+        </div>
+        <div class="principles-grid">
+          <article class="principle-card">
+            <span class="principle-num">01</span>
+            <span class="principle-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg></span>
+            <h3>硬约束兼容引擎</h3>
+            <p>接口、芯片组、内存类型与插槽、机箱限长限高、冷排尺寸、电源功率与 ATX 3.x 供电，8 项校验逐条通过才允许出现在方案里。</p>
+          </article>
+          <article class="principle-card">
+            <span class="principle-num">02</span>
+            <span class="principle-icon"><svg class="icon" aria-hidden="true"><use href="#i-gauge"></use></svg></span>
+            <h3>公开数据校准的模拟器</h3>
+            <p>以公开规格、基准数据库与媒体评测为锚点，推演 5 款游戏帧率、1% Low、综合跑分、导出与渲染耗时，并明确标注「模拟估算」。</p>
+          </article>
+          <article class="principle-card">
+            <span class="principle-num">03</span>
+            <span class="principle-icon"><svg class="icon" aria-hidden="true"><use href="#i-tag"></use></svg></span>
+            <h3>诚实透明的比价</h3>
+            <p>未接入实时比价源时明确展示「参考价快照」，每个配件都能展开六平台并跳转实时搜索核价；配置聚合源后自动切换为实时到手价。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 页脚 -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <div class="footer-logo"><span class="brand-mark"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#c9f24d"/><path d="M10.5 25.5V10.5h7.3c3.7 0 6.3 2.3 6.3 5.6 0 2.4-1.3 4.2-3.5 5l3.9 4.4h-4.8l-3.5-3.8h-1.2v3.8z" fill="#11130f"/><rect x="15.2" y="14" width="4.8" height="2.4" rx="1.2" fill="#c9f24d"/></svg></span><strong>机算局 <em>RIGMIND</em></strong></div>
+          <p>用透明的方法，把预算变成一台刚刚好的电脑。运行在阿里云 ESA 函数和 Pages 之上，零依赖、边缘加速。</p>
+        </div>
+        <div class="footer-cols">
+          <div>
+            <h4>产品</h4>
+            <a href="#builder">装机台</a>
+            <a href="#workspace">方案与跑分</a>
+            <button type="button" data-action="open-data">数据口径</button>
+          </div>
+          <div>
+            <h4>公开数据参考</h4>
+            <a href="https://www.techpowerup.com/gpu-specs/" target="_blank" rel="noopener noreferrer">TechPowerUp GPU 数据库 ↗</a>
+            <a href="https://www.3dmark.com/" target="_blank" rel="noopener noreferrer">3DMark 基准数据库 ↗</a>
+            <a href="https://www.maxon.net/en/cinebench" target="_blank" rel="noopener noreferrer">Cinebench 官方页面 ↗</a>
+          </div>
+          <div>
+            <h4>部署与文档</h4>
+            <a href="https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/edge-function" target="_blank" rel="noopener noreferrer">阿里云 ESA 边缘函数 ↗</a>
+            <a href="https://help.aliyun.com/zh/edge-security-acceleration/esa/user-guide/build-pages" target="_blank" rel="noopener noreferrer">ESA Pages 构建指南 ↗</a>
+            <a href="https://github.com/aliyun/alibabacloud-esa-cli" target="_blank" rel="noopener noreferrer">ESA CLI 仓库 ↗</a>
+          </div>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 机算局 RIGMIND · 引擎 v1.0.0</span>
+        <span>与各电商平台无隶属关系。价格、跑分与帧率均为估算或参考快照，购买前请以商品页与结算页为准。</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 数据口径弹窗 -->
+  <div class="modal-backdrop" id="data-modal" hidden>
+    <div class="modal data-modal" role="dialog" aria-modal="true" aria-labelledby="data-modal-title">
+      <header class="modal-head">
+        <div>
+          <span class="kicker">METHODOLOGY</span>
+          <h3 id="data-modal-title">数据口径与比价说明</h3>
+        </div>
+        <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭数据口径弹窗">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="modal-scroll data-content">
+        <div class="data-callout" id="data-mode-callout">
+          <strong>当前价格模式：参考价快照</strong>
+          <span>未配置实时比价源，页面中的价格为 2026-12-28 的参考快照，非当天实时行情。</span>
+        </div>
+
+        <section>
+          <h4><span>01</span> 跑分与帧率如何推演</h4>
+          <p>模拟器以「RTX 5060 + R9 9800X3D」为 100% 基准锚点，结合公开规格（核心数、频率、显存、带宽、功耗）与公开基准数据库 / 媒体评测的相对性能，推演 5 款游戏在 1080P / 2K / 4K 下的平均帧与 1% Low，并计算综合跑分、视频导出、3D 渲染、代码编译与本地 AI 出图耗时。</p>
+          <ul>
+            <li><strong>不是实测：</strong>所有分数、帧率、耗时均为模拟估算，不代表官方跑分或真实游戏表现。</li>
+            <li><strong>光追与超分：</strong>仅对 3A 游戏启用光追；超分 / 帧生成按显卡支持的 DLSS 4、FSR 4、FSR 3、XeSS 2 分档计算，1% Low 不随插帧倍率放大，并受 CPU 上限约束。</li>
+            <li><strong>实际偏差：</strong>驱动版本、散热、内存频率与时序、游戏版本、画质细节设置都会影响真实结果。</li>
+          </ul>
+        </section>
+
+        <section>
+          <h4><span>02</span> 价格从哪里来</h4>
+          <p>参考价（供规划器做预算）与比价面板共用同一份参考快照；每个配件会生成六平台参考到手价，并链接到对应平台的实时搜索页，方便你一键核价。</p>
+          <div class="mode-compare">
+            <div class="mode-card">
+              <span class="mode-tag amber">参考价快照模式</span>
+              <strong>开箱即用，但非实时</strong>
+              <p>基于 2026-12-28 公开市场行情整理的预算估算价；比价面板标注「参考价」，不冒充当天最低价。</p>
+            </div>
+            <div class="mode-card">
+              <span class="mode-tag green">实时比价模式</span>
+              <strong>接入聚合源后自动开启</strong>
+              <p>在 ESA 函数变量中配置 <code>PRICE_API_URL</code>（及密钥）后，函数会批量拉取六平台当天到手价，面板显示实时最低价与更新时间。</p>
+            </div>
+          </div>
+        </section>
+
+        <section>
+          <h4><span>03</span> 接入实时比价源</h4>
+          <p>在阿里云 ESA 控制台的「函数变量」中添加以下变量并重新部署版本（敏感值请勾选加密存储）：</p>
+          <pre class="code-block">PRICE_API_URL = https://your-price-aggregator.example.com/query
+PRICE_API_KEY = your-secret-token        # 可留空，非必需
+PRICE_API_TIMEOUT_MS = 6500              # 可选，范围 1200–8500</pre>
+          <p>边缘函数会向该地址发送一次批量 POST 请求（仅消耗 1 个 fetch 子请求），请求与响应格式见项目 README。若聚合源超时或失败，页面会自动回退到参考价并明确提示。</p>
+        </section>
+
+        <section>
+          <h4><span>04</span> 公开数据与参考来源</h4>
+          <p>硬件规格与性能锚点参考了以下公开数据库、基准工具与媒体评测口径。具体型号请以品牌官方规格页为准。</p>
+          <div class="source-links">
+            <a href="https://www.techpowerup.com/gpu-specs/" target="_blank" rel="noopener noreferrer">TechPowerUp GPU Database ↗</a>
+            <a href="https://www.3dmark.com/" target="_blank" rel="noopener noreferrer">3DMark ↗</a>
+            <a href="https://www.maxon.net/en/cinebench" target="_blank" rel="noopener noreferrer">Cinebench ↗</a>
+            <a href="https://browser.geekbench.com/" target="_blank" rel="noopener noreferrer">Geekbench Browser ↗</a>
+            <a href="https://nanoreview.net/en/cpu-list" target="_blank" rel="noopener noreferrer">NanoReview ↗</a>
+            <a href="https://www.cpubenchmark.net/" target="_blank" rel="noopener noreferrer">PassMark CPU Benchmarks ↗</a>
+          </div>
+        </section>
+      </div>
+      <footer class="modal-foot">
+        <span class="fine">数据快照：2026-12-28 · 模拟引擎 v1.0.0</span>
+        <button class="btn btn-dark" type="button" data-action="close-modal">我知道了</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 换件弹窗 -->
+  <div class="modal-backdrop" id="swap-modal" hidden>
+    <div class="modal swap-modal" role="dialog" aria-modal="true" aria-labelledby="swap-title">
+      <header class="modal-head">
+        <div>
+          <span class="kicker">SWAP COMPONENT</span>
+          <h3 id="swap-title">更换配件</h3>
+          <p class="modal-sub" id="swap-subtitle">只显示与当前配置兼容的选项，更换后立即重算跑分与帧率。</p>
+        </div>
+        <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭换件弹窗">
+          <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+        </button>
+      </header>
+      <div class="swap-toolbar">
+        <label class="search-box">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+          <input id="swap-search" type="search" placeholder="搜索型号，例如 5070、致态、B650" autocomplete="off" aria-label="搜索可更换配件">
+        </label>
+        <label class="check-label"><input id="swap-only-compat" type="checkbox" checked><span>仅看兼容项</span></label>
+      </div>
+      <div class="swap-list" id="swap-list"></div>
+      <footer class="swap-foot">
+        <div class="swap-delta" id="swap-delta">请选择要更换的配件</div>
+        <div class="swap-foot-actions">
+          <button class="btn btn-ghost" type="button" data-action="close-modal">取消</button>
+          <button class="btn btn-primary" type="button" id="swap-confirm" data-action="confirm-swap" disabled>确认更换</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <noscript>
+    <div class="noscript">机算局需要启用 JavaScript 才能生成配置单与模拟跑分，请在浏览器中开启后刷新。</div>
+  </noscript>
+</body>
+</html>

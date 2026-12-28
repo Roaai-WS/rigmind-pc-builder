@@ -11,7 +11,7 @@ import {
   normalizeResolution, getDefaultView, resolutionMeta, PROFILE_LIST,
 } from './profiles.js';
 import { requiredPsuWattage, checkBuildCompat } from './compat.js';
-import { computeFit, fitVerdict, simulateBenchmark } from './benchmark.js';
+import { fitVerdict, simulateBenchmark, ramIndex } from './benchmark.js';
 
 const PLAN_META = {
   max: { name: '满血推荐', badge: '首选推荐', tagline: '预算内，把目标性能拉满' },
@@ -188,7 +188,7 @@ function preferenceBonus(build, profileId, preference) {
     if (mobo.ramSlots >= 4 && mobo.wifi) bonus += 1.0;
     if (psu.wattage - requiredPsuWattage(build) >= 100) bonus += 0.8;
     if (pcCase.formFactors.includes('ATX')) bonus += 0.7;
-    if (ssd.iface === 'PCIe 5.0') bonus += 0.3;
+    if (ssd?.iface === 'PCIe 5.0') bonus += 0.3;
     return bonus;
   }
   if (preference === 'balanced') {
@@ -203,10 +203,11 @@ function preferenceBonus(build, profileId, preference) {
 }
 
 /** 枚举候选池（按唯一配置去重） */
-export function enumerateBuilds({ budget, profileId, preference, resolution }) {
+export function enumerateBuilds({ budget, profileId, preference, resolution, priceCap }) {
   const profile = getProfile(profileId);
   const targetResolution = normalizeResolution(resolution, profile.id);
-  const maxPoolPrice = Math.max(budget * 2.2, 6000);
+  // 可行预算只需枚举 ≤ 预算的配置；低于门槛时才扩大到预算附近。避免生成永远用不到的高价组合。
+  const maxPoolPrice = priceCap ?? Math.max(Math.round(budget * 1.5), 5200);
   const gpuPool = PARTS.gpu.filter((gpu) => (profile.integratedOnly ? gpu.integrated : !gpu.integrated));
   const igpuCpuIds = new Set(
     PARTS.gpu.filter((gpu) => gpu.integrated).flatMap((gpu) => gpu.igpuFor || []),
@@ -214,6 +215,31 @@ export function enumerateBuilds({ budget, profileId, preference, resolution }) {
   const cpuPool = PARTS.cpu.filter((cpu) => !profile.integratedOnly || igpuCpuIds.has(cpu.id));
   const pool = new Map();
   const supportCache = new Map();
+
+  // 预先拆分拟合分：与 SSD 无关的部分按「支撑组合」只算一次，7 款 SSD 复用；显著降低边缘 CPU 消耗
+  const weights = profile.weights;
+  const ref = profile.ref;
+  const ratioOf = (key, value) => Math.min(1.25, Math.max(0, value / (ref[key] || 1)));
+  const nonSsdWeights = Object.entries(weights).filter(([key]) => key !== 'ssdScore' && key !== 'ssdCapacity');
+  const wSsd = weights.ssdScore || 0;
+  const wCap = weights.ssdCapacity || 0;
+  const ssdFactors = PARTS.ssd.map((ssd) => ({
+    ssd,
+    price: ssd.price,
+    fitAdd: wSsd * ratioOf('ssdScore', ssd.score) + wCap * ratioOf('ssdCapacity', ssd.capacity),
+    bonusAdd: preference === 'upgrade' && ssd.iface === 'PCIe 5.0' ? 0.3 : 0,
+  })).sort((a, b) => a.price - b.price);
+  const minSsdPrice = ssdFactors[0]?.price || 0;
+  const ratioCache = new Map();
+  const getRatio = (key, value) => {
+    const cacheKey = `${key}:${value}`;
+    let result = ratioCache.get(cacheKey);
+    if (result === undefined) {
+      result = ratioOf(key, value);
+      ratioCache.set(cacheKey, result);
+    }
+    return result;
+  };
 
   for (const cpu of cpuPool) {
     const ramOptions = PARTS.ram.filter((ram) => cpu.ramTypes.includes(ram.type));
@@ -237,7 +263,31 @@ export function enumerateBuilds({ budget, profileId, preference, resolution }) {
         !gpu.integrated || (gpu.igpuFor || []).includes(cpu.id)
       ));
 
+      const cpuSingleRatio = getRatio('cpuSingle', cpu.cb1);
+      const cpuMultiRatio = getRatio('cpuMulti', cpu.cbM);
+      const cpuGamingRatio = getRatio('cpuGaming', cpu.game);
+      const memRatio = getRatio('ramIndex', ramIndex(ram));
+
       for (const gpu of gpuOptions) {
+        const gpuTsRatio = getRatio('gpuTs', gpu.ts);
+        const gpuRtRatio = getRatio('gpuRt', gpu.rt || 0);
+        const vramRatio = getRatio('vram', gpu.vram || 0);
+        const metricRatios = {
+          cpuGaming: cpuGamingRatio,
+          cpuSingle: cpuSingleRatio,
+          cpuMulti: cpuMultiRatio,
+          gpuTs: gpuTsRatio,
+          gpuRt: gpuRtRatio,
+          vram: vramRatio,
+          ramIndex: memRatio,
+        };
+        let baseWeighted = 0;
+        for (const [key, weight] of nonSsdWeights) baseWeighted += weight * (metricRatios[key] || 0);
+        const expectedMulti = gpu.integrated ? 0 : 12000 * Math.pow(Math.max(0.5, gpu.ts / 13800), 0.6);
+        const creatorPenalty = profile.id === 'creator'
+          ? Math.max(0, expectedMulti * 0.85 - cpu.cbM) / 1000 * 2.5
+          : null;
+
         for (const policy of ['smart', 'plus']) {
           const moboForPolicy = policy === 'smart' ? smartMobo : plusMobo;
           const cacheKey = `${cpu.id}|${moboForPolicy.id}|${gpu.id}|${policy}`;
@@ -247,17 +297,28 @@ export function enumerateBuilds({ budget, profileId, preference, resolution }) {
             supportCache.set(cacheKey, support);
           }
           if (!support) continue;
-          for (const ssd of PARTS.ssd) {
+
+          const baseBuild = {
+            cpu, mobo: support.mobo, gpu, ram, ssd: null, psu: support.psu, cooler: support.cooler, case: support.case,
+          };
+          const basePrice = cpu.price + support.mobo.price + gpu.price + ram.price + support.psu.price + support.cooler.price + support.case.price;
+          if (basePrice + minSsdPrice > maxPoolPrice) continue;
+          const penalty = creatorPenalty !== null ? creatorPenalty + (ram.sticks < 2 ? 6 : 0) : balancePenalty(baseBuild, profile.id, targetResolution);
+          const bonusBase = preferenceBonus(baseBuild, profile.id, preference);
+          const prefix = `${cpu.id}|${support.mobo.id}|${gpu.id}|${ram.id}|`;
+          const suffix = `|${support.psu.id}|${support.cooler.id}|${support.case.id}`;
+
+          for (const factor of ssdFactors) {
+            const { ssd } = factor;
+            const total = basePrice + factor.price;
+            if (total > maxPoolPrice) break;
+            const key = prefix + ssd.id + suffix;
+            if (pool.has(key)) continue;
+            const fit = Math.round((baseWeighted + factor.fitAdd) * 1000) / 10;
+            const bonus = bonusBase + factor.bonusAdd;
             const build = {
               cpu, mobo: support.mobo, gpu, ram, ssd, psu: support.psu, cooler: support.cooler, case: support.case,
             };
-            const key = buildKey(build);
-            if (pool.has(key)) continue;
-            const total = buildTotal(build);
-            if (total > maxPoolPrice) continue;
-            const fit = computeFit(build, profile.id);
-            const bonus = preferenceBonus(build, profile.id, preference);
-            const penalty = balancePenalty(build, profile.id, targetResolution);
             pool.set(key, {
               key,
               build,
@@ -416,8 +477,16 @@ export function generatePlans(input = {}) {
   const resolution = normalizeResolution(input.resolution, profile.id);
   const safeInput = { budget, profileId: profile.id, resolution, preference };
 
-  const pool = enumerateBuilds({ budget, profileId: profile.id, preference, resolution });
-  const feasible = pool.filter((entry) => entry.total <= budget).sort(byRank);
+  const enumBase = { profileId: profile.id, preference, resolution };
+  const wideCap = Math.max(Math.round(budget * 2.4), 5200);
+  let pool = enumerateBuilds({ ...enumBase, budget, priceCap: budget < 3500 ? wideCap : budget });
+  let feasible = pool.filter((entry) => entry.total <= budget).sort(byRank);
+  if (!feasible.length && budget >= 3500) {
+    // 预算高于常见门槛却没找到可行方案（极少数目标）：扩大候选范围再找临近方案
+    const widePool = enumerateBuilds({ ...enumBase, budget, priceCap: wideCap });
+    if (widePool.length) pool = widePool;
+    feasible = pool.filter((entry) => entry.total <= budget).sort(byRank);
+  }
 
   const context = { budget, profileId: profile.id, resolution, preference };
 

@@ -350,6 +350,28 @@ test('规划器：典型场景符合直觉（预算内、核显、旗舰、偏�
   assert.equal(generatePlans({ budget: 8000, profileId: 'invalid' }).input.profileId, 'aaa2k');
 });
 
+test('规划器：边缘精简模式（lite）同样满足预算、兼容与阶梯约束', () => {
+  const cases = [
+    { budget: 8000, profileId: 'aaa2k', resolution: '1440p', preference: 'balanced' },
+    { budget: 16000, profileId: 'creator', resolution: '1440p', preference: 'upgrade' },
+    { budget: 5000, profileId: 'office', resolution: '1080p', preference: 'value' },
+    { budget: 3000, profileId: 'esports', resolution: '1080p', preference: 'value' },
+  ];
+  for (const input of cases) {
+    const result = generatePlans(input, { lite: true });
+    assert.ok(result.plans.length >= 1 && result.plans.length <= 3);
+    let previous = Infinity;
+    for (const plan of result.plans) {
+      const build = resolveBuildFromIds(plan.itemIds);
+      assert.ok(build, '精简模式方案无法解析');
+      assert.equal(checkBuildCompat(build).ok, true, '精简模式方案必须兼容');
+      assert.ok(plan.total <= previous, '精简模式价格阶梯倒挂');
+      previous = plan.total;
+      if (!plan.overBudget) assert.ok(plan.total <= input.budget);
+    }
+  }
+});
+
 test('方案描述、换件评估与候选过滤', () => {
   const build = sample();
   const desc = describeBuild(build, { budget: 8000, profileId: 'aaa2k', resolution: '1440p', preference: 'balanced' });

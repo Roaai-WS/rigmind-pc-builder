@@ -372,22 +372,46 @@ function pickMobos(cpu, ramType) {
 const MIN_SUPPORT_PRICE = PSUS_BY_PRICE[0].price + COOLERS_BY_PRICE[0].price + CASES_BY_PRICE[0].price;
 
 /**
+ * 边缘函数精简候选集：ESA 免费版对单次请求 CPU 极敏感，穷举全量 398 件目录会触发资源限制。
+ * 这里只收敛「CPU × 显卡」两端，主板 / 内存 / 固态 / 电源 / 散热 / 机箱仍扫描全量目录；
+ * 列表由全量规划矩阵（234 组预算×目标×偏好）中实际入选的主力型号减去长尾型号得到，
+ * 浏览器与本地运行默认仍使用全量目录（lite = false）。
+ */
+const LITE_CPU_IDS = new Set([
+  'cpu-r5-5600', 'cpu-r5-5600x', 'cpu-r5-5500gt', 'cpu-r5-5700x',
+  'cpu-r5-7500f', 'cpu-r5-8400f', 'cpu-r5-9600', 'cpu-r5-9600x', 'cpu-r7-9700x',
+  'cpu-r7-9800x3d', 'cpu-r9-9900x', 'cpu-r9-9900x3d', 'cpu-r9-9950x', 'cpu-r9-9950x3d',
+  'cpu-i3-12100f', 'cpu-i5-12400f', 'cpu-i5-12490f', 'cpu-i5-14600kf', 'cpu-i7-13700kf',
+  'cpu-i7-14700kf', 'cpu-i9-13900k', 'cpu-i9-14900k', 'cpu-ultra7-265kf', 'cpu-ultra9-285k',
+]);
+const LITE_GPU_IDS = new Set([
+  'gpu-rx-6500-xt-4g', 'gpu-arc-a380-6g', 'gpu-rx-6600-8g', 'gpu-arc-b570-10g', 'gpu-arc-b580-12g',
+  'gpu-rtx-4060-8g', 'gpu-rx-9060-xt-16g', 'gpu-rtx-5060-ti-16g', 'gpu-rx-7700-xt-12g',
+  'gpu-rx-7900-gre-16g', 'gpu-rx-9070-gre-12g', 'gpu-rx-9070-16g', 'gpu-rx-9070-xt-16g',
+  'gpu-rx-7900-xt-20g', 'gpu-rx-7900-xtx-24g', 'gpu-rtx-5070-ti-16g', 'gpu-rtx-5070-ti-super-24g',
+  'gpu-rtx-5080-16g', 'gpu-rtx-5080-super-24g', 'gpu-rtx-5090-32g',
+]);
+
+/**
  * 枚举候选池（按唯一配置去重）
  * 边缘函数 CPU 上限只有 100ms：不穷举全部组合，而是在扫描时
  * 1) 用「内存 + 固态」帕累托组合包把内层循环缩小约一个数量级；
  * 2) 支撑配件选择预排序并缓存；
  * 3) 只保留「预算内最优 / 甜点 / 省钱 / 临近预算 / 最便宜」几组 Top 候选。
  */
-export function enumerateBuilds({ budget, profileId, preference, resolution, priceCap }) {
+export function enumerateBuilds({ budget, profileId, preference, resolution, priceCap, lite = false }) {
   const profile = getProfile(profileId);
   const targetResolution = normalizeResolution(resolution, profile.id);
   // 可行预算只需扫描 ≤ 预算的配置；低于门槛时才扩大到预算附近。
   const maxPoolPrice = priceCap ?? Math.max(Math.round(budget * 1.5), 5200);
-  const gpuPool = PARTS.gpu.filter((gpu) => (profile.integratedOnly ? gpu.integrated : !gpu.integrated));
   const igpuCpuIds = new Set(
     PARTS.gpu.filter((gpu) => gpu.integrated).flatMap((gpu) => gpu.igpuFor || []),
   );
-  const cpuPool = PARTS.cpu.filter((cpu) => !profile.integratedOnly || igpuCpuIds.has(cpu.id));
+  const useLite = lite && !profile.integratedOnly;
+  const gpuPool = PARTS.gpu.filter((gpu) => (profile.integratedOnly ? gpu.integrated : !gpu.integrated)
+    && (!useLite || LITE_GPU_IDS.has(gpu.id)));
+  const cpuPool = PARTS.cpu.filter((cpu) => (!profile.integratedOnly || igpuCpuIds.has(cpu.id))
+    && (!useLite || LITE_CPU_IDS.has(cpu.id)));
 
   const weights = profile.weights;
   const ref = profile.ref;
@@ -695,15 +719,17 @@ const valueScore = (entry, budget, coef) => entry.rank - coef * (entry.total / b
 /**
  * 生成 3 套方案
  * @param {object} input { budget, profileId, resolution, preference }
+ * @param {object} options { lite } lite=true 时仅用边缘精简候选集（浏览器 / 测试默认 false）
  */
-export function generatePlans(input = {}) {
+export function generatePlans(input = {}, options = {}) {
+  const lite = Boolean(options?.lite);
   const budget = clamp(Math.round(Number(input.budget) || DEFAULT_INPUT.budget), BUDGET_MIN, BUDGET_MAX);
   const profile = getProfile(input.profileId);
   const preference = normalizePreference(input.preference);
   const resolution = normalizeResolution(input.resolution, profile.id);
   const safeInput = { budget, profileId: profile.id, resolution, preference };
 
-  const enumBase = { profileId: profile.id, preference, resolution };
+  const enumBase = { profileId: profile.id, preference, resolution, lite };
   const wideCap = Math.max(Math.round(budget * 2.4), 5200);
   let pool = enumerateBuilds({ ...enumBase, budget, priceCap: budget < 3500 ? wideCap : budget });
   let feasible = pool.filter((entry) => entry.total <= budget).sort(byRank);

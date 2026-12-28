@@ -15,20 +15,6 @@ import { pricingConfig, fetchLiveOffers } from './price-provider.js';
 
 const API_VERSION = CATALOG_VERSION;
 
-// 边缘实例初始化时预热规划器：提前完成 JIT 编译与组合包 / 主板 / 支撑缓存构建，
-// 避免第一个 /api/recommend 请求独自承担冷启动 CPU 而被资源限制终止。
-try {
-  [
-    { budget: 8000, profileId: 'aaa2k', resolution: '1440p', preference: 'balanced' },
-    { budget: 12000, profileId: 'aaa4k', resolution: '4k', preference: 'upgrade' },
-    { budget: 16000, profileId: 'creator', resolution: '1440p', preference: 'balanced' },
-    { budget: 6000, profileId: 'esports', resolution: '1080p', preference: 'balanced' },
-    { budget: 5000, profileId: 'office', resolution: '1080p', preference: 'value' },
-  ].forEach((input) => generatePlans(input));
-} catch {
-  // 预热失败不影响正常请求
-}
-
 class HttpError extends Error {
   constructor(status, code, message) {
     super(message);
@@ -155,7 +141,7 @@ async function handleRecommend(request, url) {
   const cacheKey = JSON.stringify([rawInput.budget ?? null, rawInput.profileId ?? null, rawInput.resolution ?? null, rawInput.preference ?? null]);
   let result = RECOMMEND_CACHE.get(cacheKey);
   if (!result) {
-    result = generatePlans(rawInput);
+    result = generatePlans(rawInput, { lite: true });
     if (RECOMMEND_CACHE.size >= RECOMMEND_CACHE_LIMIT) {
       RECOMMEND_CACHE.delete(RECOMMEND_CACHE.keys().next().value);
     }

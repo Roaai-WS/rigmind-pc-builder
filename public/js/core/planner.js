@@ -289,13 +289,16 @@ function buildMemoryBundles(profile, preference, ramType) {
     || (a.singleChannel - b.singleChannel)
   ));
 
-  // 帕累托前沿：A 支配 B 当且仅当 A 不贵于 B，且拟合 / 加成不差、单通道惩罚不重
+  // 帕累托前沿：A 支配 B 当且仅当 A 不贵于 B，且拟合 / 加成不差、单通道惩罚不重。
+  // FIT_EPS 允许用最多 2 个拟合分（满分 125）的近似损失换掉更贵的组合，
+  // 把前沿从 40~50 个压到 10 个左右，显著降低 ESA 边缘 CPU 消耗。
+  const FIT_EPS = 0.02;
   const frontier = [];
   for (const candidate of list) {
     let dominated = false;
     for (const kept of frontier) {
       if (kept.price <= candidate.price
-        && kept.fitAdd >= candidate.fitAdd - 1e-9
+        && kept.fitAdd >= candidate.fitAdd - FIT_EPS
         && kept.bonusAdd >= candidate.bonusAdd - 1e-9
         && (!kept.singleChannel || candidate.singleChannel)) {
         dominated = true;
@@ -321,6 +324,48 @@ function memoryBundlesForMobo(profile, preference, ramType, mobo) {
     MEMORY_MOBO_CACHE.set(cacheKey, list);
   }
   return list;
+}
+
+/* 主板选择只与 (cpu, ramType, 策略) 有关：静态数据，跨请求缓存 */
+const MOBO_PICK_CACHE = new Map();
+
+function pickMobos(cpu, ramType) {
+  const key = `${cpu.id}|${ramType}`;
+  let pick = MOBO_PICK_CACHE.get(key);
+  if (pick !== undefined) return pick;
+  const mobos = PARTS.mobo.filter((mobo) => (
+    mobo.socket === cpu.socket
+    && mobo.ramType === ramType
+    && cpu.ramTypes.includes(mobo.ramType)
+    && !(cpu.peak >= 130 && mobo.vrmTier < 2)
+  ));
+  if (!mobos.length) {
+    MOBO_PICK_CACHE.set(key, null);
+    return null;
+  }
+  let smartMobo = mobos[0];
+  for (const mobo of mobos) {
+    if (mobo.price < smartMobo.price || (mobo.price === smartMobo.price && mobo.vrmTier > smartMobo.vrmTier)) {
+      smartMobo = mobo;
+    }
+  }
+  let plusMobo = null;
+  for (const mobo of mobos) {
+    if (!mobo.wifi || mobo.ramSlots < 4) continue;
+    if (!plusMobo || mobo.price < plusMobo.price || (mobo.price === plusMobo.price && mobo.vrmTier > plusMobo.vrmTier)) {
+      plusMobo = mobo;
+    }
+  }
+  if (!plusMobo) {
+    for (const mobo of mobos) {
+      if (!plusMobo || mobo.vrmTier > plusMobo.vrmTier || (mobo.vrmTier === plusMobo.vrmTier && mobo.price < plusMobo.price)) {
+        plusMobo = mobo;
+      }
+    }
+  }
+  pick = { smartMobo, plusMobo };
+  MOBO_PICK_CACHE.set(key, pick);
+  return pick;
 }
 
 // 支撑配件（电源 + 散热 + 机箱）的最低可能花费，用于在调用 chooseSupport 前做安全剪枝
@@ -390,38 +435,18 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
       + (weights.cpuMulti || 0) * getRatio('cpuMulti', cpu.cbM);
 
     for (const ramType of cpu.ramTypes) {
-      const mobos = PARTS.mobo.filter((mobo) => (
-        mobo.socket === cpu.socket
-        && mobo.ramType === ramType
-        && cpu.ramTypes.includes(mobo.ramType)
-        && !(cpu.peak >= 130 && mobo.vrmTier < 2)
-      ));
-      if (!mobos.length) continue;
+      const moboPick = pickMobos(cpu, ramType);
+      if (!moboPick) continue;
+      const smartMobo = moboPick.smartMobo;
+      const plusMobo = moboPick.plusMobo;
+      // 两种支撑策略的组合包在这里只取一次，避免在 GPU × 策略的内层循环里反复查缓存
+      const smartBundles = memoryBundlesForMobo(profile, preference, ramType, smartMobo);
+      const plusBundles = memoryBundlesForMobo(profile, preference, ramType, plusMobo);
 
-      let smartMobo = mobos[0];
-      for (const mobo of mobos) {
-        if (mobo.price < smartMobo.price || (mobo.price === smartMobo.price && mobo.vrmTier > smartMobo.vrmTier)) {
-          smartMobo = mobo;
-        }
-      }
-      let plusMobo = null;
-      for (const mobo of mobos) {
-        if (!mobo.wifi || mobo.ramSlots < 4) continue;
-        if (!plusMobo || mobo.price < plusMobo.price || (mobo.price === plusMobo.price && mobo.vrmTier > plusMobo.vrmTier)) {
-          plusMobo = mobo;
-        }
-      }
-      if (!plusMobo) {
-        for (const mobo of mobos) {
-          if (!plusMobo || mobo.vrmTier > plusMobo.vrmTier || (mobo.vrmTier === plusMobo.vrmTier && mobo.price < plusMobo.price)) {
-            plusMobo = mobo;
-          }
-        }
-      }
-
-      const gpuOptions = gpuPool.filter((gpu) => (
-        !gpu.integrated || (gpu.igpuFor || []).includes(cpu.id)
-      ));
+      // 非办公目标下所有 CPU 共用同一份独显列表，无需为每个 CPU 重新过滤
+      const gpuOptions = profile.integratedOnly
+        ? gpuPool.filter((gpu) => (gpu.igpuFor || []).includes(cpu.id))
+        : gpuPool;
 
       for (const gpu of gpuOptions) {
         const baseWeighted = cpuWeighted + (gpuWeightedById.get(gpu.id) || 0);
@@ -432,7 +457,7 @@ export function enumerateBuilds({ budget, profileId, preference, resolution, pri
 
         for (const policy of ['smart', 'plus']) {
           const mobo = policy === 'smart' ? smartMobo : plusMobo;
-          const bundles = memoryBundlesForMobo(profile, preference, ramType, mobo);
+          const bundles = policy === 'smart' ? smartBundles : plusBundles;
           if (!bundles.length) continue;
           // 用全局最低支撑价先做一次安全剪枝，避免为必然超预算的显卡计算支撑组合
           if (cpu.price + mobo.price + gpu.price + MIN_SUPPORT_PRICE + bundles[0].price > maxPoolPrice) continue;

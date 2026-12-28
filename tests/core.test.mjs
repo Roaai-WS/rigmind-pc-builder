@@ -34,11 +34,11 @@ const sample = () => resolveBuildFromIds(SAMPLE_IDS);
 
 test('硬件目录：数量、唯一 ID 与字段完整性', () => {
   const counts = catalogCounts();
-  assert.equal(counts.total, 243);
-  assert.equal(counts.cpu, 53);
-  assert.equal(counts.gpuDiscrete, 38);
-  assert.equal(counts.gpu, 48);
-  assert.equal(counts.mobo, 38);
+  assert.equal(counts.total, 398);
+  assert.equal(counts.cpu, 59);
+  assert.equal(counts.gpuDiscrete, 41);
+  assert.equal(counts.gpu, 51);
+  assert.equal(counts.mobo, 83);
   assert.equal(SNAPSHOT_DATE, '2026-12-28');
   assert.equal(CATEGORIES.length, 8);
   assert.equal(PART_INDEX.size, counts.total);
@@ -75,6 +75,22 @@ test('硬件目录：每个 CPU 都有可用主板/散热，内存被同类型�
       )),
       `${cpu.id} 缺少可用散热器`,
     );
+  }
+  const seenBrands = new Map();
+  for (const key of CATEGORY_KEYS) {
+    if (key === 'gpu') continue;
+    seenBrands.set(key, new Set(PARTS[key].map((part) => part.brand)));
+  }
+  assert.ok(seenBrands.get('mobo').size >= 10, '主板应覆盖一二三线品牌');
+  assert.ok(seenBrands.get('ram').size >= 15, '内存应覆盖一二三线品牌');
+  assert.ok(seenBrands.get('ssd').size >= 20, '固态应覆盖一二三线品牌');
+  assert.ok(seenBrands.get('psu').size >= 20, '电源应覆盖一二三线品牌');
+  assert.ok(seenBrands.get('cooler').size >= 18, '散热应覆盖一二三线品牌');
+  assert.ok(seenBrands.get('case').size >= 18, '机箱应覆盖一二三线品牌');
+  const aibSet = new Set(PARTS.gpu.filter((part) => !part.integrated).flatMap((part) => part.aibs || []));
+  assert.ok(aibSet.size >= 18, '显卡应覆盖主流 AIB 品牌');
+  for (const gpu of PARTS.gpu.filter((part) => !part.integrated)) {
+    assert.ok(Array.isArray(gpu.aibs) && gpu.aibs.length >= 5, `${gpu.id} 缺少 AIB 品牌覆盖`);
   }
   const igpuOwner = new Map();
   for (const gpu of PARTS.gpu.filter((item) => item.integrated)) {
@@ -344,7 +360,7 @@ test('方案描述、换件评估与候选过滤', () => {
   assert.equal(desc.view.mode, 'native');
 
   const candidates = listSwapCandidates(build, 'gpu');
-  assert.equal(candidates.length, 38, '7500F 无核显，显卡候选应只含 38 款独显');
+  assert.equal(candidates.length, 41, '7500F 无核显，显卡候选应只含 41 款独显');
   const officeBuild = resolveBuildFromIds({
     cpu: 'cpu-r7-8700g', mobo: 'mobo-maxsun-b650m-terminator', gpu: 'gpu-igpu-780m',
     ram: 'ram-kingston-32g-ddr5-6000-c36', ssd: 'ssd-zhitai-tiplus7100-1tb',

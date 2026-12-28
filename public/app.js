@@ -494,10 +494,14 @@ function renderPartDetail(categoryKey, part) {
   const note = isLive
     ? '<strong>实时价说明：</strong>由已配置的聚合源返回，每个平台仅保留最低到手价；优惠券、会员价与地区库存会导致结算页价格变化，下单前请以平台结算页为准。'
     : '<strong>参考价说明：</strong>以上为 2026-12-28 的公开市场参考快照，不代表任何平台当天实时价格。点击任意报价卡片可跳转到对应平台的实时搜索结果核价，实际到手价以结算页为准。';
+  const aibNote = categoryKey === 'gpu' && Array.isArray(part.aibs) && part.aibs.length
+    ? `<p class="detail-note detail-aibs"><strong>可选 AIB 品牌：</strong>${esc(part.aibs.join(' / '))}。同一芯片不同品牌主要在散热、频率、外观与保修上有差异，报价为同芯片参考价。</p>`
+    : '';
   return `
     <div class="part-detail">
       <div class="detail-inner">
         <div class="detail-head"><span>${isLive ? '六平台实时比价' : '六平台参考比价'}</span><span>${esc(meta)}</span></div>
+        ${aibNote}
         <div class="offer-grid">${offers.map(renderOfferCard).join('')}</div>
         <p class="detail-note">${note}</p>
       </div>
@@ -1064,7 +1068,7 @@ function buildSwapItems(category) {
     return {
       part, compat, isCurrent, desc, performance,
       price, priceDelta: isCurrent ? 0 : price - currentPrice,
-      searchText: `${part.name} ${part.brand || ''} ${(part.tags || []).join(' ')} ${specChips(category, part).join(' ')}`.toLowerCase(),
+      searchText: `${part.name} ${part.brand || ''} ${(part.aibs || []).join(' ')} ${(part.tags || []).join(' ')} ${specChips(category, part).join(' ')}`.toLowerCase(),
     };
   }).sort((a, b) => {
     if (a.isCurrent) return -1;
@@ -1094,7 +1098,10 @@ function renderSwapList() {
       const { part, compat, isCurrent, performance } = item;
       const selected = swap.selectedId === part.id;
       const disabled = !compat.ok;
-      const chips = specChips(swap.category, part).join(' · ');
+      const aibText = swap.category === 'gpu' && Array.isArray(part.aibs) && part.aibs.length
+        ? ` · AIB：${part.aibs.slice(0, 3).join('/')} 等`
+        : '';
+      const chips = `${specChips(swap.category, part).join(' · ')}${aibText}`;
       let statusHtml = '';
       if (disabled) {
         statusHtml = `<span class="swap-status bad">${icon('x')}不兼容：${esc(compat.errors[0]?.message || '与当前配置冲突')}</span>`;

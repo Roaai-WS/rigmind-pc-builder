@@ -2217,6 +2217,10 @@ h1, h2, h3, h4, p {
   font-weight: 700;
 }
 
+.detail-aibs {
+  margin: 0 0 10px;
+}
+
 .included-note {
   display: flex;
   align-items: flex-start;
